@@ -1,5 +1,6 @@
 """Offline tests for the deterministic parts: no model and no network."""
 
+import json
 import random
 import re
 from pathlib import Path
@@ -48,6 +49,14 @@ def test_rank_key_failed_first_then_fewest_unknowns():
     assert ranked[:2] == [clean, unsure]
     assert app._fails(excluded_by_inclusion[0]) and app._fails(excluded_by_exclusion[0])
     assert not app._fails(verdict("exclusion", "not_met"))
+
+
+def test_profile_text_marks_what_the_profile_does_not_say():
+    profile = app.PatientProfile(age=58, sex="female", condition="lung cancer", stage="IV", prior_treatments=[], ecog=None, biomarkers=["EGFR"])
+    said = json.loads(app.profile_text(profile))
+    assert said["prior_treatments"] == said["ecog"] == "not stated"
+    assert said["biomarkers"] == ["EGFR"]
+    assert json.loads(app.profile_text(profile.model_copy(update={"ecog": 0})))["ecog"] == 0  # a stated zero is not silence
 
 
 def test_squash_ignores_whitespace_only():

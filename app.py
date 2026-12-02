@@ -231,8 +231,13 @@ def _squash(text: str) -> str:
     return " ".join(text.split())
 
 
+def profile_text(profile: PatientProfile) -> str:
+    """The profile as JSON, with what it does not say marked "not stated", so an empty list is never read as "none"."""
+    return json.dumps({key: "not stated" if value in ([], None) else value for key, value in profile.model_dump().items()})
+
+
 def trial_prompt(profile: PatientProfile, trial: dict) -> str:
-    return f"Patient profile: {profile.model_dump_json()}\n\nTrial criteria:\n{trial['criteria']}"
+    return f"Patient profile: {profile_text(profile)}\n\nTrial criteria:\n{trial['criteria']}"
 
 
 async def check_trial(n: int, trial: dict, profile: PatientProfile, stats: RunStats) -> list[Verdict]:

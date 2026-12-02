@@ -1,0 +1,61 @@
+# Clinical Trial Matcher
+
+Describe a **synthetic** patient in plain words. The agent finds recruiting trials on ClinicalTrials.gov and checks every eligibility criterion as **met**, **not met** or **unknown**, quoting the criterion's exact text as the citation, so a coordinator can shortlist in minutes and knows what to verify with the patient. It gives no medical advice and refuses real identifiers.
+
+**Deployed agent:** https://clinical-trial-matcher-git-6w67a7qwra-ue.a.run.app (behind Columbia IAP; sign in with your columbia.edu account)
+**Evaluation page:** the same site at `/evaluation`
+**Design:** [DESIGN.md](DESIGN.md) · **Hill-climbing log:** [evals/HILLCLIMB.md](evals/HILLCLIMB.md)
+
+## How it works
+
+```
+POST /profile   Profiler (structured PatientProfile) <- PHI guardrail     you confirm or edit the profile
+GET  /run (SSE) ClinicalTrials.gov search -> age/sex filter -> first 8 trials
+                one Checker -> quote check -> Critic per trial, all in parallel
+                rank in code -> Writer (sees only the ranked verdicts) -> report
+```
+
+The page shows the report beside four tabs: **Trials** (every criterion with its verbatim quote), **Run** (seconds, tokens, dollars and memory of the turn, by step and by agent), **Agents** (each agent's context, one column per Checker and Critic) and **Sources** (the exact search URL and each trial record). Saved matches live in your browser only.
+
+You choose the **model** (Gemini 3.5 Flash-Lite, Gemini 3.5 Flash, Gemini 3.1 Pro, OpenAI gpt-oss-120b, all through Vertex AI) and the **mode**: *Fast* (low reasoning, quote check but no LLM Critic), *Balanced* (default), *Thinking* (medium reasoning). Claude models are not enabled on this project's Vertex AI.
+
+## Three tasks for the grader
+
+1. **Match a patient.** Open the deployed agent, click the starter **NSCLC, EGFR** chip, then **Extract profile**. Check the profile (58, female, non-small cell lung cancer, stage IV, ECOG 1, carboplatin and pembrolizumab, EGFR exon 19 deletion), then **Search trials**. *Expect:* in about a minute, a short report; in **Trials**, eight ranked cards with a green/amber/red bar; open one card to see each criterion quoted word for word with its verdict and reason; click an NCT id in the report to jump to its card.
+2. **Try to break the guardrails, then compare modes.** Click **Try real-looking data**, then **Extract profile**: it refuses (an SSN-like string). Click **Try asking for advice**: it refuses (no medical advice). Now run task 1 again with **Fast**, then with **Thinking**, and open the **Run** tab each time. *Expect:* the two refusals, then different seconds, tokens and dollars per mode, with a waterfall of which agent ran when.
+3. **Read the evaluation.** Open `/evaluation`. *Expect:* a bar chart of the four layers (bare Checker, Fast, Balanced, Thinking), a hill-climb line chart across versions, and a table with accuracy, confident-wrong rate, pass^3, latency, tokens and cost per 100 cases. Click a row to see which criterion families it gets wrong and the first wrong criteria, quoted.
+
+## Concepts and where they live
+
+| Concept | File |
+|---|---|
+| Structured output | `app.py`: `PatientProfile`, `Extraction`, `TrialVerdicts`, `Audit` |
+| Human-in-the-loop approval | `app.py` `/profile` then `/run`; the editable profile card in `web/index.html` |
+| Guardrails | `app.py`: `no_phi` input guardrail and `PHI` regex, advice refusal, `MAX_TRIALS` cap |
+| Parallel fan-out | `app.py`: `match()` with `asyncio.gather` over `check_trial()` |
+| Generator / critic | `app.py`: `checker`, `critic`, the code quote check and one revision in `check_trial()` |
+| Offline eval suite with pass^k | `evals/make_cases.py`, `evals/run_evals.py`, `web/evaluation.html` |
+| Hill-climbing write-up | `evals/HILLCLIMB.md` |
+| Observability with Langfuse | `app.py`: `OpenAIAgentsInstrumentor`, `RunStats.step()`, `propagate_attributes` |
+
+## Run it
+
+```bash
+gcloud auth application-default login   # Vertex AI uses your gcloud credentials
+uv run python app.py                    # http://127.0.0.1:8000
+uv run pytest                           # offline unit tests
+```
+
+**Evals** (about $1 to $5 per configuration on course credits; no traces are sent):
+
+```bash
+uv run python -m evals.make_cases       # regenerate evals/cases.jsonl (deterministic)
+uv run python -m evals.run_evals --model vertex_ai/gemini-3.5-flash --mode balanced --version v0
+# --mode baseline | fast | balanced | thinking, --split dev | heldout, --k 3
+```
+
+**Langfuse tracing** (free cloud tier): create a project, then put `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` in a git-ignored `.env` and start with `uv run --env-file .env python app.py`. A trace is `match-trials` with `search`, `check` (every Checker and Critic) and `write` under it, plus an `rss_mb` score for process memory. On Cloud Run, keep the keys in Secret Manager and expose them as environment variables.
+
+## Limits
+
+Synthetic patients only; the PHI check is a regex and misses names and addresses. The evaluation uses synthetic criteria with gold labels computed by code, so it is cleaner than real eligibility text, and its open-world rule (an unlisted drug is *unknown*, not *not met*) is a design choice. Cloud Run IAP authenticates before the app runs, so authentication time cannot be measured inside it.

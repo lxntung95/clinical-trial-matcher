@@ -1,10 +1,16 @@
 import asyncio
 import json
 import re
+import time
 import uuid
+from collections import Counter
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+import litellm
+import psutil
 import uvicorn
 from agents import (
     Agent,
@@ -17,7 +23,8 @@ from agents import (
 from agents.extensions.models.litellm_model import LitellmModel
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
-from langfuse import get_client
+from langfuse import get_client, propagate_attributes
+from openai.types.shared import Reasoning
 from openinference.instrumentation.openai_agents import OpenAIAgentsInstrumentor
 from pydantic import BaseModel, Field, ValidationError
 
@@ -30,12 +37,38 @@ from context_panel import AgentContexts, PanelHooks, add_context_panel
 OpenAIAgentsInstrumentor().instrument()
 langfuse = get_client()
 
-# LiteLLM routes the call to Gemini. api_key is unused: Vertex AI uses your gcloud credentials.
-MODEL = LitellmModel(model="vertex_ai/gemini-3.5-flash", api_key="unused")
-# Profiling and checking are reading tasks: the cheaper model is enough.
-SMALL_MODEL = LitellmModel(model="vertex_ai/gemini-3.5-flash-lite", api_key="unused")
 # A stalled model call would hang the page: give up after 90 s, and retry twice.
 SETTINGS = ModelSettings(extra_args={"vertex_location": "global", "timeout": 90, "num_retries": 2})
+
+# LiteLLM routes the call to Vertex AI, which uses your gcloud credentials. One model runs every agent of a run.
+MODELS = {
+    "vertex_ai/gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite",
+    "vertex_ai/gemini-3.5-flash": "Gemini 3.5 Flash",
+    "vertex_ai/gemini-3.1-pro-preview": "Gemini 3.1 Pro",
+    "vertex_ai/openai/gpt-oss-120b-maas": "OpenAI gpt-oss-120b",
+}
+
+
+@dataclass(frozen=True)
+class Mode:
+    label: str
+    reasoning: Reasoning | None  # None: the model's default
+    llm_critic: bool  # the quote check is code and always runs; the LLM audit is the costly part
+
+
+MODES = {
+    "fast": Mode("Fast", Reasoning(effort="low"), False),
+    "balanced": Mode("Balanced", None, True),
+    "thinking": Mode("Thinking", Reasoning(effort="medium"), True),
+}
+
+
+def tuned(agent: Agent, model: str, mode: Mode, **changes) -> Agent:
+    return agent.clone(
+        model=LitellmModel(model=model, api_key="unused"),
+        model_settings=SETTINGS.resolve(ModelSettings(reasoning=mode.reasoning)),
+        **changes,
+    )
 
 # Each trial costs a Checker and a Critic call. Prompts ask for restraint; code enforces it.
 MAX_TRIALS = 8
@@ -51,6 +84,8 @@ class PatientProfile(BaseModel):
     condition: str
     stage: str
     prior_treatments: list[str]
+    ecog: int | None  # ECOG performance status 0-4, None when the description doesn't say
+    biomarkers: list[str]
 
 
 class Extraction(BaseModel):
@@ -96,14 +131,71 @@ profiler = Agent(
     name="Profiler",
     instructions="""\
 Extract a patient profile from the user's description: age in years, sex, the condition (the
-disease name alone, as a search term), the stage, and the prior treatments. Use only what the
-description says. If it gives no stage, use "unknown"; if it gives no prior treatments, use an empty list.
+disease name alone, as a search term), the stage, the prior treatments, the ECOG performance status
+and the biomarkers. Use only what the description says. If it gives no stage, use "unknown"; if it gives no
+prior treatments or biomarkers, use an empty list; if it gives no ECOG status, use null.
 Set asks_for_advice when the user asks what treatment to take or what to do instead of describing a patient.""",
-    model=SMALL_MODEL,
-    model_settings=SETTINGS,
     output_type=Extraction,
     input_guardrails=[no_phi],
 )
+
+# --- What a run spends: one object feeds the UI, the eval runner and Langfuse ---
+
+
+class RunStats(PanelHooks):
+    """The panel hooks, plus the seconds, tokens and dollars of every model call and the seconds and memory of every step."""
+
+    def __init__(self, contexts: AgentContexts, emit, model: str, mode: Mode):
+        super().__init__(contexts, emit)
+        self.model, self.mode = model, mode
+        self.t0 = time.perf_counter()
+        self.started: dict[str, float] = {}
+        self.calls: list[dict] = []
+        self.steps: list[dict] = []
+        self.counts: Counter = Counter()
+
+    async def on_llm_start(self, context, agent, system_prompt, input_items):
+        self.started[agent.name] = time.perf_counter()  # clones are numbered, so a name is one agent per run
+        await super().on_llm_start(context, agent, system_prompt, input_items)
+
+    async def on_llm_end(self, context, agent, response):
+        start, usage = self.started.pop(agent.name), response.usage
+        cost = litellm.cost_per_token(model=self.model, prompt_tokens=usage.input_tokens, completion_tokens=usage.output_tokens)
+        self.calls.append(
+            {
+                "agent": agent.name,
+                "start": start - self.t0,
+                "seconds": time.perf_counter() - start,
+                "input_tokens": usage.input_tokens,
+                "output_tokens": usage.output_tokens,
+                "usd": sum(cost),
+            }
+        )
+        await super().on_llm_end(context, agent, response)
+
+    @contextmanager
+    def step(self, name: str, as_type: str = "span"):
+        """Time one stage of the pipeline: a Langfuse span, and the process memory when it ends."""
+        self.activity("Pipeline", name)
+        start = time.perf_counter()
+        with langfuse.start_as_current_observation(name=name, as_type=as_type):
+            yield
+        self.steps.append(
+            {"name": name, "start": start - self.t0, "seconds": time.perf_counter() - start, "rss_mb": psutil.Process().memory_info().rss / 2**20}
+        )
+
+    def summary(self) -> dict:
+        return {
+            "model": self.model,
+            "seconds": time.perf_counter() - self.t0,
+            "input_tokens": sum(c["input_tokens"] for c in self.calls),
+            "output_tokens": sum(c["output_tokens"] for c in self.calls),
+            "usd": sum(c["usd"] for c in self.calls),
+            "calls": self.calls,
+            "steps": self.steps,
+            "counts": self.counts,
+        }
+
 
 # --- The checker and its critic: one pair per trial ---
 
@@ -118,9 +210,10 @@ profile and the trial's criteria text. Return one verdict per criterion.
 - verdict: "met" if the criterion's statement is true of the patient, "not_met" if it is false,
   "unknown" if the profile doesn't say. So an exclusion criterion that is "met" excludes the patient.
   Never guess: lab values, performance status and anything else the profile omits are "unknown".
+  The profile lists only what was described, not everything true of the patient: a treatment, biomarker or
+  event it does not list is "unknown", never "not_met". "not_met" needs a profile fact that contradicts the
+  criterion, such as a different stage.
 - reason: one sentence naming the profile fact the verdict rests on.""",
-    model=SMALL_MODEL,
-    model_settings=SETTINGS,
     output_type=TrialVerdicts,
 )
 
@@ -133,8 +226,6 @@ every verdict is supported by the profile. Reject, with feedback naming the crit
 - an exclusion criterion with its polarity flipped ("met" means the patient is excluded)
 - a criterion in the text that has no verdict
 - a quote not found in the text (you are told which)""",
-    model=MODEL,
-    model_settings=SETTINGS,
     output_type=Audit,
 )
 
@@ -143,21 +234,32 @@ def _squash(text: str) -> str:
     return " ".join(text.split())
 
 
-async def check_trial(n: int, trial: dict, profile: PatientProfile, hooks: PanelHooks) -> list[Verdict]:
-    """Checker, then Critic, then at most one revision. Only verdicts whose quote is really in the trial survive."""
+def trial_prompt(profile: PatientProfile, trial: dict) -> str:
+    return f"Patient profile: {profile.model_dump_json()}\n\nTrial criteria:\n{trial['criteria']}"
+
+
+async def check_trial(n: int, trial: dict, profile: PatientProfile, stats: RunStats) -> list[Verdict]:
+    """Checker, then Critic, then at most one revision. Only verdicts whose quote is really in the trial text survive."""
     text = _squash(trial["criteria"])
-    prompt = f"Patient profile: {profile.model_dump_json()}\n\nTrial criteria:\n{trial['criteria']}"
-    run = await Runner.run(checker.clone(name=f"Checker {n}"), prompt, hooks=hooks)
+    prompt = trial_prompt(profile, trial)
+    run = await Runner.run(tuned(checker, stats.model, stats.mode, name=f"Checker {n}"), prompt, hooks=stats)
     verdicts = run.final_output.verdicts
 
     missing = [v.quote for v in verdicts if _squash(v.quote) not in text]
-    audit_prompt = f"{prompt}\n\nVerdicts: {run.final_output.model_dump_json()}\n\nQuotes not found in the text: {missing}"
-    audit = (await Runner.run(critic.clone(name=f"Critic {n}"), audit_prompt, hooks=hooks)).final_output
-    if missing or not audit.approved:
-        feedback = f"A critic rejected your verdicts: {audit.feedback} Quotes not found: {missing}. Fix them."
-        run = await Runner.run(run.last_agent, run.to_input_list() + [{"role": "user", "content": feedback}], hooks=hooks)
+    problems = [f"Quotes not found in the text: {missing}."] if missing else []
+    if stats.mode.llm_critic:
+        audit_prompt = f"{prompt}\n\nVerdicts: {run.final_output.model_dump_json()}\n\nQuotes not found in the text: {missing}"
+        audit = (await Runner.run(tuned(critic, stats.model, stats.mode, name=f"Critic {n}"), audit_prompt, hooks=stats)).final_output
+        if not audit.approved:
+            problems.append(f"A critic rejected your verdicts: {audit.feedback}")
+    if problems:
+        stats.counts["revised"] += 1
+        feedback = " ".join(problems) + " Fix them."
+        run = await Runner.run(run.last_agent, run.to_input_list() + [{"role": "user", "content": feedback}], hooks=stats)
         verdicts = run.final_output.verdicts
-    return [v for v in verdicts if _squash(v.quote) in text]
+    kept = [v for v in verdicts if _squash(v.quote) in text]
+    stats.counts["quotes_dropped"] += len(verdicts) - len(kept)
+    return kept
 
 
 # --- Ranking is code, so the order is the same on every run ---
@@ -190,30 +292,49 @@ You write a screening report in markdown for a clinical research coordinator, fr
 Keep the order. Never change a verdict.
 
 - Start with a one-paragraph summary: how many trials have no failed criterion, how many are excluded.
-- Then a section per trial: a heading linking https://clinicaltrials.gov/study/<NCT id>, one sentence on
-  where it stands, then the criteria the coordinator must act on: the failed ones, and the "unknown" ones to verify
-  with the patient. Quote each criterion exactly as given. Omit the "met" ones.
+- Then one bullet per trial: its NCT id linking https://clinicaltrials.gov/study/<NCT id>, and one sentence on where
+  it stands: the failed criterion if any, otherwise what the coordinator must verify with the patient. The criteria
+  themselves are shown beside the report, so don't list them.
 - Write plain, specific sentences.""",
-    model=MODEL,
-    model_settings=SETTINGS,
 )
 
 
-async def match(profile: PatientProfile, hooks: PanelHooks) -> str:
+async def match(profile: PatientProfile, stats: RunStats) -> dict:
     with langfuse.start_as_current_observation(name="match-trials", input=profile.model_dump()) as span:
-        trials = await clinicaltrials.search(profile.condition, profile.age, profile.sex, MAX_TRIALS)
-        hooks.activity("Search", f"{len(trials)} recruiting trials admit this age and sex")
+        with stats.step("search", "retriever"):
+            trials, query_url = await clinicaltrials.search(profile.condition, profile.age, profile.sex, MAX_TRIALS)
+        stats.activity("Search", f"{len(trials)} recruiting trials admit this age and sex")
+        sources = [{"label": "ClinicalTrials.gov query", "url": query_url, "retrieved": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())}]
         if not trials:
-            return "No recruiting trials for this condition admit this patient's age and sex."
+            return {"report": "No recruiting trials for this condition admit this patient's age and sex.", "trials": [], "sources": sources, "stats": stats.summary()}
 
         # Fan out: one Checker/Critic pair per trial, all at once.
-        checked = await asyncio.gather(*(check_trial(n, t, profile, hooks) for n, t in enumerate(trials, 1)))
+        with stats.step("check"):
+            checked = await asyncio.gather(*(check_trial(n, t, profile, stats) for n, t in enumerate(trials, 1)))
         ranked = sorted(zip(trials, checked), key=lambda pair: rank_key(pair[1]))
 
         # The Writer sees only the question and the verdicts.
-        report = await Runner.run(writer, f"Patient: {profile.model_dump_json()}\n\n{render(ranked)}", hooks=hooks)
+        with stats.step("write"):
+            report = await Runner.run(tuned(writer, stats.model, stats.mode), f"Patient: {profile.model_dump_json()}\n\n{render(ranked)}", hooks=stats)
         span.update(output=report.final_output)
-        return f"{report.final_output}\n\n---\n{DISCLAIMER}"
+        langfuse.score_current_trace(name="rss_mb", value=max(step["rss_mb"] for step in stats.steps))
+        return {
+            "report": f"{report.final_output}\n\n---\n{DISCLAIMER}",
+            "trials": [
+                {
+                    "nct_id": t["nct_id"],
+                    "title": t["title"],
+                    "url": f"https://clinicaltrials.gov/study/{t['nct_id']}",
+                    "excluded": rank_key(verdicts)[0],
+                    "failed": sum(_fails(v) for v in verdicts),
+                    "unknown": sum(v.verdict == "unknown" for v in verdicts),
+                    "verdicts": [{**v.model_dump(), "failed": _fails(v)} for v in verdicts],
+                }
+                for t, verdicts in ranked
+            ],
+            "sources": sources + [{"label": t["nct_id"], "url": f"https://clinicaltrials.gov/study/{t['nct_id']}"} for t, _ in ranked],
+            "stats": stats.summary(),
+        }
 
 
 # --- FastAPI App ---
@@ -227,21 +348,70 @@ app = FastAPI()
 add_context_panel(app, sessions)
 
 
+def page(name: str) -> FileResponse:
+    # no-cache: browsers otherwise keep serving an old page after a redeploy
+    return FileResponse(HERE / "web" / name, headers={"Cache-Control": "no-cache"})
+
+
 @app.get("/")
 def index():
-    # no-cache: browsers otherwise keep serving an old page after a redeploy
-    return FileResponse(HERE / "index.html", headers={"Cache-Control": "no-cache"})
+    return page("index.html")
+
+
+@app.get("/evaluation")
+def evaluation():
+    return page("evaluation.html")
+
+
+@app.get("/style.css")
+def style():
+    return page("style.css")
+
+
+RUNS = HERE / "evals" / "runs"
+
+
+@app.get("/evals")
+def evals():
+    """Every eval run's settings and scores, for the evaluation page."""
+    runs = [(path.stem, json.loads(path.read_text())) for path in sorted(RUNS.glob("*.json"))]
+    return [{"name": name, "meta": run["meta"], "summary": run["summary"]} for name, run in runs]
+
+
+@app.get("/evals/{name}")
+def eval_run(name: str):
+    """One run in full, case by case. Only names that exist as files are served."""
+    if name not in {path.stem for path in RUNS.glob("*.json")}:
+        raise HTTPException(404)
+    return json.loads((RUNS / f"{name}.json").read_text())
+
+
+DEFAULT_MODEL = "vertex_ai/gemini-3.5-flash"
+
+
+def pick(model: str, mode: str) -> tuple[str, Mode]:
+    if model not in MODELS or mode not in MODES:
+        raise HTTPException(422, "Unknown model or mode.")
+    return model, MODES[mode]
+
+
+@app.get("/models")
+def models():
+    return {"models": MODELS, "modes": {key: mode.label for key, mode in MODES.items()}, "default_model": DEFAULT_MODEL}
 
 
 class Description(BaseModel):
     text: str = Field(max_length=2000)
+    model: str = DEFAULT_MODEL
+    mode: str = "balanced"
 
 
 @app.post("/profile")
 async def profile(description: Description):
     """Extract a profile for the user to confirm or edit. Nothing is searched until /run."""
+    model, mode = pick(description.model, description.mode)
     try:
-        result = await Runner.run(profiler, description.text)
+        result = await Runner.run(tuned(profiler, model, mode), description.text)
     except InputGuardrailTripwireTriggered:
         raise HTTPException(422, "That looks like real patient data (an ID, phone, email or date). Describe a synthetic patient.")
     if result.final_output.asks_for_advice:
@@ -250,20 +420,24 @@ async def profile(description: Description):
 
 
 @app.get("/run")
-async def run(profile: str):
+async def run(profile: str, model: str = DEFAULT_MODEL, mode: str = "balanced"):
     """Match a confirmed profile (JSON) against recruiting trials and stream what happens as Server-Sent Events."""
     try:
         patient = PatientProfile.model_validate_json(profile)
     except ValidationError as e:
         raise HTTPException(422, str(e))
+    model_id, chosen = pick(model, mode)
     run_id = str(uuid.uuid4())
     sessions[run_id] = AgentContexts()
+    while len(sessions) > 50:  # a run's contexts are only read while its page is open
+        del sessions[next(iter(sessions))]
     queue: asyncio.Queue = asyncio.Queue()
-    hooks = PanelHooks(sessions[run_id], queue.put_nowait)
+    stats = RunStats(sessions[run_id], queue.put_nowait, model_id, chosen)
 
     async def work():
         try:
-            queue.put_nowait({"type": "done", "markdown": await match(patient, hooks)})
+            with propagate_attributes(session_id=run_id, tags=[model_id, mode]):
+                queue.put_nowait({"type": "done", **await match(patient, stats)})
         except Exception as e:
             # Auth, quota, a model that won't stop: show it on the page, not as a dropped stream.
             queue.put_nowait({"type": "error", "message": f"{type(e).__name__}: {str(e)[:500]}"})

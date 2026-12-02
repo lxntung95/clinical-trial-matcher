@@ -21,9 +21,10 @@ def _fits(eligibility: dict, age: int, sex: str) -> bool:
     return (not low or _years(low) <= age) and (not high or age <= _years(high))
 
 
-async def search(condition: str, age: int, sex: str, limit: int) -> list[dict]:
+async def search(condition: str, age: int, sex: str, limit: int) -> tuple[list[dict], str]:
     """Recruiting trials for the condition whose structured age and sex limits admit the patient.
-    Each is {"nct_id", "title", "criteria"}; criteria is the trial's free-text inclusion/exclusion list."""
+    Each is {"nct_id", "title", "criteria"}; criteria is the trial's free-text inclusion/exclusion list.
+    Also returns the query URL, so a reader can repeat the search."""
     params = {
         "query.cond": condition,
         "filter.overallStatus": "RECRUITING",
@@ -46,4 +47,4 @@ async def search(condition: str, age: int, sex: str, limit: int) -> list[dict]:
                     "criteria": re.sub(r"\\([^\w\s])", r"\1", eligibility["eligibilityCriteria"]),
                 }
             )
-    return trials[:limit]
+    return trials[:limit], str(response.url)

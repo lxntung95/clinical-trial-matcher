@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Evaluation · Clinical Trial Matcher</title>
+<link rel="stylesheet" href="/style.css" />
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+<style>
+  body { height: auto; }
+  #app { height: auto; }
+  .page { max-width: 1100px; margin: 0 auto; padding: 20px 16px 60px; display: grid; gap: 16px; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 900px) { .two { grid-template-columns: 1fr; } }
+  .filters { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .filters select { border: 1px solid var(--border); background: var(--bg); border-radius: 8px; padding: 5px 8px; }
+  .canvas { position: relative; height: 280px; }
+  table.rows { font-size: 13px; } table.rows tr.pick { cursor: pointer; } table.rows tr.pick:hover, table.rows tr.on { background: var(--accent-soft); }
+  .tablewrap { overflow-x: auto; }
+  .card h3 { margin: 0 0 8px; font-size: 15px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>Clinical Trial Matcher · Evaluation</h1>
+    <span class="spacer"></span>
+    <a href="/">Back to the matcher</a>
+  </header>
+  <div class="page">
+    <div class="card">
+      <h3>What this measures, and what it cannot</h3>
+      <p>Every gold label is computed by code from the template that wrote the criterion, not by a person or a model, so there is no judge to disagree with. A criterion is <b>met</b> or <b>not met</b> only when the profile decides it, and <b>unknown</b> when the profile is silent (an unlisted drug, a missing ECOG, any lab value). That open-world rule is a design choice, not ground truth: a reader could argue a listed drug history is complete.</p>
+      <p><b>Confident-wrong</b> is the error that matters: a met or not-met verdict the profile does not support. <b>pass^k</b> (k = 3) counts a case only if all three repeats got every criterion right. Intervals are 95% Wilson intervals over criteria, which are not fully independent, so they are optimistic. Cases are synthetic and cleaner than real eligibility text. Dev cases use one wording of each criterion and held-out cases another; tune on dev, judge on held-out once.</p>
+      <div class="filters">
+        <label>Model <select id="model"></select></label>
+        <label>Split <select id="split"><option value="dev">dev</option><option value="heldout">held-out</option></select></label>
+        <label>Mode for the history chart <select id="mode"></select></label>
+      </div>
+    </div>
+    <div class="two">
+      <div class="card"><h3 id="layers-title">Layers</h3><div class="canvas"><canvas id="layers"></canvas></div></div>
+      <div class="card"><h3>Hill-climb: one change per version</h3><div class="canvas"><canvas id="history"></canvas></div></div>
+    </div>
+    <div class="card"><h3>All runs for this model and split</h3><div class="tablewrap" id="table"></div><p class="muted">Click a run to see where it goes wrong.</p></div>
+    <div class="card" id="drill" hidden></div>
+  </div>
+</div>
+<script>
+"use strict";
+const $ = (selector) => document.querySelector(selector);
+const el = (tag, attrs = {}, ...kids) => {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (key === "class") node.className = value;
+    else if (key === "text") node.textContent = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (value != null && value !== false) node.setAttribute(key, value === true ? "" : value);
+  }
+  node.append(...kids.filter((kid) => kid != null));
+  return node;
+};
+const pct = (m) => (100 * m.rate).toFixed(0) + "%";
+const ci = (m) => `${(100 * m.ci[0]).toFixed(0)}–${(100 * m.ci[1]).toFixed(0)}%`;
+const LAYERS = ["baseline", "fast", "balanced", "thinking"];
+const version = (v) => Number(v.replace(/\D/g, "")); // v0, v1, v2 ...
+
+let runs = [], models = {}, charts = {};
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+function chart(id, config) {
+  charts[id]?.destroy();
+  Chart.defaults.color = css("--muted");
+  Chart.defaults.borderColor = css("--border");
+  charts[id] = new Chart($("#" + id), config);
+}
+const series = (label, color, data, key) => ({ label, data, key, backgroundColor: color, borderColor: color, tension: 0.2 });
+// hovering a point shows the 95% interval of the run behind it
+const tooltip = (rs) => ({ callbacks: { afterLabel: (c) => (rs[c.dataIndex] ? "95% CI " + ci(rs[c.dataIndex].summary.match[c.dataset.key]) : "") } });
+const datasets = (rs) => [series("accuracy %", css("--met"), rs.map((r) => r && 100 * r.summary.match.accuracy.rate), "accuracy"), series("confident-wrong %", css("--failed"), rs.map((r) => r && 100 * r.summary.match.confident_wrong.rate), "confident_wrong"), series("pass^3 %", css("--accent"), rs.map((r) => r && 100 * r.summary.match.pass_k.rate), "pass_k")];
+const options = (rs) => ({ maintainAspectRatio: false, scales: { y: { min: 0, max: 100 } }, plugins: { tooltip: tooltip(rs) } });
+
+function draw() {
+  const model = $("#model").value, split = $("#split").value, mode = $("#mode").value;
+  const mine = runs.filter((r) => r.meta.model === model && r.meta.split === split);
+  const latest = Math.max(...mine.map((r) => version(r.meta.version)), 0);
+  const layers = LAYERS.map((l) => mine.find((r) => r.meta.mode === l && version(r.meta.version) === latest));
+  $("#layers-title").textContent = `Layers at v${latest}: bare Checker, then the app's three modes`;
+  chart("layers", { type: "bar", data: { labels: LAYERS, datasets: datasets(layers) }, options: options(layers) });
+  const history = mine.filter((r) => r.meta.mode === mode).sort((a, b) => version(a.meta.version) - version(b.meta.version));
+  chart("history", { type: "line", data: { labels: history.map((r) => r.meta.version), datasets: datasets(history) }, options: options(history) });
+  $("#table").replaceChildren(table(mine.sort((a, b) => version(a.meta.version) - version(b.meta.version) || LAYERS.indexOf(a.meta.mode) - LAYERS.indexOf(b.meta.mode))));
+}
+
+function table(rows) {
+  const head = ["version", "layer", "accuracy", "confident-wrong", "unknown", "pass^3", "p50 / p90 s", "tokens in / out", "$ per 100 cases", "profile", "guardrails"];
+  const body = rows.map((r) => {
+    const m = r.summary.match, s = r.summary;
+    const cells = [r.meta.version, r.meta.mode, `${pct(m.accuracy)} (${ci(m.accuracy)})`, `${pct(m.confident_wrong)} (${ci(m.confident_wrong)})`, pct(m.unknown_rate), pct(m.pass_k),
+      `${m.seconds_p50.toFixed(0)} / ${m.seconds_p90.toFixed(0)}`, `${m.input_tokens.toFixed(0)} / ${m.output_tokens.toFixed(0)}`, "$" + m.usd_per_100.toFixed(2), s.profile ? pct(s.profile.fields) : "–", s.guard ? pct(s.guard.accuracy) : "–"];
+    return el("tr", { class: "pick", onclick: (e) => { document.querySelectorAll("tr.on").forEach((t) => t.classList.remove("on")); e.currentTarget.classList.add("on"); drill(r.name); } }, ...cells.map((c, i) => el("td", { class: i > 1 ? "n" : "", text: c })));
+  });
+  return el("table", { class: "rows" }, el("tr", {}, ...head.map((h) => el("th", { text: h }))), ...body);
+}
+
+async function drill(name) {
+  const run = await (await fetch("/evals/" + encodeURIComponent(name))).json();
+  const graded = run.runs.match.flatMap((r) => r.graded.map((g) => ({ ...g, case: r.case })));
+  const families = {};
+  for (const g of graded) {
+    const f = (families[g.family] ??= { n: 0, right: 0, wrong: 0 });
+    f.n++; f.right += g.got === g.gold; f.wrong += g.got !== g.gold && g.got !== "unknown" && g.got != null;
+  }
+  const rows = Object.entries(families).sort((a, b) => a[1].right / a[1].n - b[1].right / b[1].n).map(([name, f]) => el("tr", {}, el("td", { text: name }), el("td", { class: "n", text: f.n }), el("td", { class: "n", text: (100 * f.right / f.n).toFixed(0) + "%" }), el("td", { class: "n", text: (100 * f.wrong / f.n).toFixed(0) + "%" })));
+  const wrong = graded.filter((g) => g.got !== g.gold).slice(0, 30).map((g) => el("tr", {}, el("td", { class: "mono", text: g.case }), el("td", { text: g.text }), el("td", { text: g.gold }), el("td", { text: g.got ?? "no verdict" })));
+  $("#drill").replaceChildren(
+    el("h3", { text: `${run.meta.model.split("/").pop()} · ${run.meta.mode} · ${run.meta.version} · ${run.meta.split}: where it goes wrong` }),
+    el("table", { class: "rows" }, el("tr", {}, ...["criterion family", "criteria", "accuracy", "confident-wrong"].map((h) => el("th", { text: h }))), ...rows),
+    el("h4", { text: `First ${wrong.length} wrong criteria` }),
+    el("table", { class: "rows" }, el("tr", {}, ...["case", "criterion (verbatim)", "gold", "got"].map((h) => el("th", { text: h }))), ...wrong));
+  $("#drill").hidden = false;
+  $("#drill").scrollIntoView({ behavior: "smooth" });
+}
+
+(async () => {
+  const [list, modelList] = await Promise.all([fetch("/evals").then((r) => r.json()), fetch("/models").then((r) => r.json())]);
+  runs = list; models = modelList.models;
+  const used = [...new Set(runs.map((r) => r.meta.model))];
+  $("#model").replaceChildren(...used.map((id) => el("option", { value: id, text: models[id] ?? id })));
+  $("#mode").replaceChildren(...LAYERS.map((l) => el("option", { value: l, text: l, selected: l === "balanced" })));
+  for (const id of ["model", "split", "mode"]) $("#" + id).addEventListener("change", draw);
+  if (runs.length) draw();
+  else $("#table").replaceChildren(el("div", { class: "empty", text: "No eval runs yet. Run: uv run python -m evals.run_evals --model … --mode … --version v0" }));
+})();
+</script>
+</body>
+</html>

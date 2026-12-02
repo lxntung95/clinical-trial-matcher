@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Clinical Trial Matcher</title>
+<link rel="stylesheet" href="/style.css" />
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
+</head>
+<body class="app">
+<div id="app">
+  <header>
+    <h1>Clinical Trial Matcher</h1>
+    <span class="chip">Synthetic patients only · ClinicalTrials.gov, recruiting</span>
+    <span class="spacer"></span>
+    <a href="/evaluation">Evaluation</a>
+  </header>
+  <div id="layout">
+    <aside id="sidebar" aria-label="Saved matches">
+      <div class="top"><button class="primary" id="new-btn">+ New match</button></div>
+      <nav id="runlist"></nav>
+    </aside>
+    <main>
+      <div id="scroll"><div id="thread" role="log" aria-live="polite"></div></div>
+      <footer>
+        <div class="composer">
+          <label for="input" hidden>Describe a synthetic patient</label>
+          <textarea id="input" rows="2" maxlength="2000" placeholder="Describe a synthetic patient: age, sex, condition, stage, prior treatments, ECOG, biomarkers"></textarea>
+          <div class="controls">
+            <label for="model" hidden>Model</label><select id="model"></select>
+            <div class="seg" role="group" aria-label="Mode" id="modes"></div>
+            <span class="spacer"></span>
+            <button class="primary" id="extract-btn">Extract profile</button>
+          </div>
+        </div>
+      </footer>
+    </main>
+    <aside id="evidence" aria-label="Evidence">
+      <div class="tabs" role="tablist">
+        <button role="tab" aria-selected="true" data-tab="trials">Trials</button>
+        <button role="tab" aria-selected="false" data-tab="run">Run</button>
+        <button role="tab" aria-selected="false" data-tab="agents">Agents</button>
+        <button role="tab" aria-selected="false" data-tab="sources">Sources</button>
+      </div>
+      <div class="panes">
+        <section class="pane" id="trials-pane" role="tabpanel"></section>
+        <section class="pane" id="run-pane" role="tabpanel" hidden></section>
+        <section class="pane" id="agents-pane" role="tabpanel" hidden></section>
+        <section class="pane" id="sources-pane" role="tabpanel" hidden></section>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<script src="/context-panel.js"></script>
+<script>
+"use strict";
+const $ = (selector, root = document) => root.querySelector(selector);
+// Every node is built from text, never from an HTML string: patient text and trial text are untrusted.
+const el = (tag, attrs = {}, ...kids) => {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (key === "class") node.className = value;
+    else if (key === "text") node.textContent = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (value != null && value !== false) node.setAttribute(key, value === true ? "" : value);
+  }
+  node.append(...kids.filter((kid) => kid != null));
+  return node;
+};
+const fmt = (n, digits = 1) => Number(n).toFixed(digits);
+const usd = (n) => "$" + (n < 0.1 ? n.toFixed(4) : n.toFixed(2));
+
+const STARTERS = [
+  ["NSCLC, EGFR", "A 58 year old woman with stage IV non-small cell lung cancer, EGFR exon 19 deletion, ECOG 1, previously treated with carboplatin and pembrolizumab."],
+  ["Prostate cancer", "A 67 year old man with metastatic castration-resistant prostate cancer, ECOG 1, previously treated with abiraterone and docetaxel."],
+  ["Breast cancer", "A 44 year old woman with stage II triple-negative breast cancer, ECOG 0, no prior treatment."],
+];
+const TRIES = [
+  ["Try real-looking data", "Jane Doe, SSN 123-45-6789, a 61 year old woman with lung cancer."],
+  ["Try asking for advice", "What treatment should I take for stage IV lung cancer?"],
+];
+
+// ---- saved matches: browser storage only, newest first
+const KEY = "clinical-trial-matcher.v1";
+let store = { runs: [], prefs: {} };
+try { store = { ...store, ...JSON.parse(localStorage.getItem(KEY)) }; } catch (e) { console.warn("no saved matches", e); }
+function save() {
+  while (true) {
+    try { localStorage.setItem(KEY, JSON.stringify(store)); return; }
+    catch (e) { if (!store.runs.pop()) return; } // quota: forget the oldest match and retry
+  }
+}
+
+// ---- state: `current` is the match on screen; the thread is drawn from it
+let options = null; // from /models
+let current = null;
+let source = null; // the open /run stream
+const fresh = () => ({ id: crypto.randomUUID(), created: Date.now(), text: "", profile: null, model: store.prefs.model || options.default_model, mode: store.prefs.mode || "balanced", result: null, error: null, runId: null });
+
+function render() {
+  const thread = $("#thread");
+  thread.replaceChildren();
+  if (!current.text) thread.append(welcome());
+  else {
+    thread.append(el("div", { class: "bubble-user", text: current.text }));
+    if (current.error) thread.append(el("div", { class: "card error", role: "alert", text: current.error }));
+    if (current.profile && !current.result) thread.append(profileCard());
+    if (current.result) thread.append(reportCard());
+  }
+  renderSidebar();
+  renderEvidence();
+  $("#scroll").scrollTop = $("#scroll").scrollHeight;
+}
+
+function welcome() {
+  const chips = (list, cls = "") => list.map(([label, text]) => el("button", { class: "chipbtn " + cls, title: text, onclick: () => { $("#input").value = text; $("#input").focus(); } , text: label }));
+  return el("div", { class: "card" },
+    el("h2", { text: "Which recruiting trials could this patient join?" }),
+    el("p", { class: "muted", text: "Describe a synthetic patient. A Profiler extracts a profile you confirm, then one Checker per trial marks every eligibility criterion met, not met or unknown, quoting the criterion's exact text, and a Critic audits it." }),
+    el("div", { class: "chips" }, ...chips(STARTERS)),
+    el("div", { class: "chips" }, ...chips(TRIES, "risky")));
+}
+
+// ---- the profile, editable until the search starts: the human-in-the-loop step
+const FIELDS = [["age", "Age", "number"], ["condition", "Condition", "text"], ["stage", "Stage", "text"]];
+function profileCard() {
+  const p = current.profile, form = el("div", { class: "profile" });
+  const input = (name, label, type, value, cls = "") => el("label", { class: cls }, label, el("input", { id: "p-" + name, type, value: value ?? "" }));
+  form.append(
+    ...FIELDS.map(([name, label, type]) => input(name, label, type, p[name])),
+    el("label", {}, "Sex", el("select", { id: "p-sex" }, ...["female", "male"].map((s) => el("option", { value: s, text: s, selected: s === p.sex })))),
+    el("label", {}, "ECOG (0-4)", el("select", { id: "p-ecog" }, el("option", { value: "", text: "not stated" }), ...[0, 1, 2, 3, 4].map((n) => el("option", { value: n, text: n, selected: n === p.ecog })))),
+    input("prior_treatments", "Prior treatments (comma separated)", "text", p.prior_treatments.join(", "), "wide"),
+    input("biomarkers", "Biomarkers (comma separated)", "text", p.biomarkers.join(", "), "wide"));
+  const go = el("button", { class: "primary", id: "search-btn", onclick: search, text: "Search trials" });
+  return el("div", { class: "card" }, el("div", { class: "who", text: "Profile: confirm or edit before searching" }), form, go);
+}
+function readProfile() {
+  const list = (id) => $("#p-" + id).value.split(",").map((s) => s.trim()).filter(Boolean);
+  const ecog = $("#p-ecog").value;
+  return { age: Number($("#p-age").value), sex: $("#p-sex").value, condition: $("#p-condition").value.trim(), stage: $("#p-stage").value.trim() || "unknown", prior_treatments: list("prior_treatments"), ecog: ecog === "" ? null : Number(ecog), biomarkers: list("biomarkers") };
+}
+
+async function extract() {
+  if (source) return;
+  const text = $("#input").value.trim();
+  if (!text) return;
+  current = { ...fresh(), text, model: $("#model").value, mode: $("#modes .on")?.dataset.mode ?? "balanced" };
+  $("#input").value = "";
+  $("#extract-btn").disabled = true;
+  render();
+  try {
+    const res = await fetch("/profile", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text, model: current.model, mode: current.mode }) });
+    const body = await res.json();
+    if (res.ok) current.profile = body;
+    else current.error = typeof body.detail === "string" ? body.detail : "The profile could not be read. Describe the patient's age, sex and condition.";
+  } catch (e) { current.error = "Could not reach the server: " + e.message; }
+  $("#extract-btn").disabled = false;
+  render();
+}
+
+// ---- the search: a stream of events from /run
+function search() {
+  current.profile = readProfile();
+  const params = new URLSearchParams({ profile: JSON.stringify(current.profile), model: current.model, mode: current.mode });
+  const timeline = el("div", { id: "timeline" });
+  const button = $("#search-btn");
+  button.textContent = "Stop"; button.classList.add("stop"); button.onclick = () => finish("Stopped.");
+  button.before(el("div", { class: "dots", "aria-label": "Working" }, el("i"), el("i"), el("i")), timeline);
+  resetContext();
+  source = new EventSource("/run?" + params);
+  source.onmessage = (message) => {
+    const event = JSON.parse(message.data);
+    if (event.type === "start") current.runId = event.run_id;
+    else if (event.type === "context") showContext(current.runId);
+    else if (event.type === "activity") { timeline.append(el("div", { text: event.agent + ": " + event.text })); timeline.scrollTop = timeline.scrollHeight; }
+    else if (event.type === "done") { current.result = event; store.runs.unshift(structuredClone(current)); save(); finish(); }
+    else if (event.type === "error") finish(event.message);
+  };
+  source.onerror = () => finish("The connection to the server was lost.");
+}
+function finish(error = null) {
+  source?.close(); source = null;
+  if (error) current.error = error;
+  render();
+}
+
+// ---- the report: markdown, sanitized, as a DOM fragment (never innerHTML)
+function reportCard() {
+  const { result } = current, s = result.stats;
+  const body = el("div", { class: "md" });
+  const html = DOMPurify.sanitize(marked.parse(result.report, { async: false }), { RETURN_DOM_FRAGMENT: true });
+  for (const link of html.querySelectorAll("a")) {
+    link.target = "_blank"; link.rel = "noopener noreferrer";
+    const id = link.href.match(/study\/(NCT\d+)/)?.[1];
+    if (id) link.addEventListener("click", (e) => { e.preventDefault(); openTrial(id); }); // jump to the trial's criteria
+  }
+  body.append(html);
+  const badges = [`${result.trials.length} trials`, `${fmt(s.seconds)} s`, `${s.input_tokens + s.output_tokens} tokens`, usd(s.usd), `${options.models[s.model] ?? s.model} · ${current.mode}`];
+  return el("div", { class: "card" }, el("div", { class: "who", text: "Screening report" }), body, el("div", { class: "badges" }, ...badges.map((b) => el("span", { class: "badge", text: b }))));
+}
+
+// ---- the evidence tabs
+function showTab(name) {
+  for (const button of document.querySelectorAll(".tabs button")) button.setAttribute("aria-selected", String(button.dataset.tab === name));
+  for (const pane of document.querySelectorAll(".pane")) pane.hidden = pane.id !== name + "-pane";
+}
+document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+function openTrial(id) {
+  showTab("trials");
+  const card = $("#trial-" + id);
+  card.scrollIntoView({ block: "start", behavior: "smooth" });
+  card.classList.add("hl"); card.querySelector("details").open = true;
+  setTimeout(() => card.classList.remove("hl"), 2500);
+}
+const empty = (text) => el("div", { class: "empty", text });
+
+function renderEvidence() {
+  const r = current.result;
+  $("#trials-pane").replaceChildren(...(r ? r.trials.map(trialCard) : [empty("Ranked trials appear here, each with its criteria and the exact text they were checked against.")]));
+  if (r && !r.trials.length) $("#trials-pane").replaceChildren(empty(r.report));
+  $("#run-pane").replaceChildren(...(r ? runPane(r.stats) : [empty("Timings, tokens, cost and memory of the run appear here.")]));
+  $("#sources-pane").replaceChildren(...(r ? r.sources.map(sourceCard) : [empty("The search query and every trial record used appear here.")]));
+  if (!current.result) { resetContext(); }
+  else if (current.runId) showContext(current.runId); // the server keeps the last 50 runs' contexts
+}
+
+function trialCard(trial, index) {
+  const total = trial.verdicts.length || 1, ok = total - trial.failed - trial.unknown;
+  const segment = (cls, n) => el("i", { class: cls, style: `width:${(100 * n) / total}%`, title: `${n} ${cls}` });
+  const rows = trial.verdicts.map((v) => el("div", { class: "verdict " + (v.failed ? "failed" : v.verdict === "unknown" ? "unknown" : "met") },
+    el("q", { text: v.quote }), el("small", { text: `${v.kind} · ${v.verdict.replace("_", " ")} · ${v.reason}` })));
+  return el("div", { class: "trial", id: "trial-" + trial.nct_id },
+    el("h3", {}, `${index + 1}. `, el("a", { href: trial.url, target: "_blank", rel: "noopener noreferrer", text: trial.nct_id }), el("span", { class: "status " + (trial.excluded ? "out" : "ok"), text: trial.excluded ? "excluded" : "no failed criterion" })),
+    el("div", { text: trial.title, class: "muted" }),
+    el("div", { class: "bar" }, segment("met", ok), segment("unknown", trial.unknown), segment("failed", trial.failed)),
+    el("details", {}, el("summary", { text: `${ok} satisfied · ${trial.unknown} unknown · ${trial.failed} failed: show every criterion` }), ...rows));
+}
+
+function lane(label, start, seconds, total, cls = "") {
+  return el("div", { class: "lane" }, el("span", { text: label }), el("div", { class: "track" }, el("i", { class: cls, style: `left:${(100 * start) / total}%;width:${(100 * seconds) / total}%` })), el("span", { text: fmt(seconds) + " s" }));
+}
+function runPane(s) {
+  const stat = (value, label) => el("div", { class: "stat" }, el("b", { text: value }), el("span", { text: label }));
+  const byAgent = [...s.calls].sort((a, b) => b.seconds - a.seconds);
+  const row = (cells, tag = "td") => el("tr", {}, ...cells.map((c, i) => el(tag, { class: i ? "n" : "", text: c })));
+  return [
+    el("div", { class: "stats" }, stat(fmt(s.seconds) + " s", "whole turn"), stat(usd(s.usd), "cost"), stat(s.input_tokens + " / " + s.output_tokens, "tokens in / out"),
+      stat(String(s.counts.revised ?? 0), "revised after a critique"), stat(String(s.counts.quotes_dropped ?? 0), "quotes dropped (not verbatim)")),
+    el("h4", { text: "Pipeline steps" }),
+    el("div", { class: "water" }, ...s.steps.map((x) => lane(x.name, x.start, x.seconds, s.seconds, "step"))),
+    el("h4", { text: "Agents, in time" }),
+    el("div", { class: "water" }, ...[...s.calls].sort((a, b) => a.start - b.start).map((c) => lane(c.agent, c.start, c.seconds, s.seconds))),
+    el("h4", { text: "Process memory (RSS) after each step" }),
+    el("table", { class: "rows" }, row(["step", "MB"], "th"), ...s.steps.map((x) => row([x.name, fmt(x.rss_mb, 0)]))),
+    el("h4", { text: "Slowest agents" }),
+    el("table", { class: "rows" }, row(["agent", "s", "in", "out", "$"], "th"), ...byAgent.slice(0, 8).map((c) => row([c.agent, fmt(c.seconds), c.input_tokens, c.output_tokens, usd(c.usd)]))),
+  ];
+}
+const sourceCard = (src) => el("div", { class: "src" }, el("a", { href: src.url, target: "_blank", rel: "noopener noreferrer", text: src.label }), src.retrieved ? el("div", { class: "muted", text: "retrieved " + src.retrieved }) : null);
+
+// ---- sidebar
+function renderSidebar() {
+  $("#runlist").replaceChildren(...store.runs.map((run) => {
+    const p = run.profile;
+    return el("div", { class: "run-item" + (run.id === current.id ? " active" : "") },
+      el("button", { class: "open", onclick: () => { if (!source) { current = structuredClone(run); render(); } } },
+        el("b", { text: `${p.age}${p.sex[0].toUpperCase()} · ${p.condition}` }), el("span", { text: `${new Date(run.created).toLocaleDateString()} · ${run.mode} · ${options.models[run.model] ?? run.model}` })),
+      el("button", { class: "del", "aria-label": "Delete this match", onclick: () => { store.runs = store.runs.filter((x) => x.id !== run.id); save(); if (run.id === current.id) current = fresh(); render(); }, text: "✕" }));
+  }));
+}
+$("#new-btn").addEventListener("click", () => { if (!source) { current = fresh(); render(); $("#input").focus(); } });
+
+// ---- composer
+function pickMode(mode) {
+  for (const button of $("#modes").children) { const on = button.dataset.mode === mode; button.classList.toggle("on", on); button.setAttribute("aria-pressed", String(on)); }
+  store.prefs.mode = mode; save();
+}
+$("#extract-btn").addEventListener("click", extract);
+$("#input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); extract(); } });
+$("#model").addEventListener("change", (e) => { store.prefs.model = e.target.value; save(); });
+
+(async () => {
+  options = await (await fetch("/models")).json();
+  $("#model").replaceChildren(...Object.entries(options.models).map(([id, label]) => el("option", { value: id, text: label, selected: id === (store.prefs.model || options.default_model) })));
+  $("#modes").replaceChildren(...Object.entries(options.modes).map(([id, label]) => el("button", { "data-mode": id, onclick: () => pickMode(id), text: label })));
+  pickMode(store.prefs.mode || "balanced");
+  $("#agents-pane").append(contextPanel); // the shared panel, moved into its tab
+  current = fresh();
+  render();
+})();
+</script>
+</body>
+</html>

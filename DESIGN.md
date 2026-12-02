@@ -6,7 +6,7 @@ As a clinical research coordinator screening a **synthetic** patient, I want rec
 
 ## Design
 
-Built on the course's `wikipedia-deep-research` demo. Kept: the `MAX_TRIALS` = 8 cap, SSE streaming, the per-agent context panel, and LiteLLM on Vertex. `wikipedia.py` became `clinicaltrials.py` (public v2 API, no key).
+Built on the course's `wikipedia-deep-research` demo; kept the `MAX_TRIALS` = 8 cap, SSE streaming, the context panel, and LiteLLM on Vertex. `wikipedia.py` became `clinicaltrials.py` (public v2 API, no key).
 
 ```
 POST /profile -> Profiler (PatientProfile) <- PHI regex guardrail
@@ -31,13 +31,13 @@ Concepts: structured output, human-in-the-loop, guardrails, parallel fan-out, ge
 
 ## Evaluation
 
-No human labels exist, so `evals/make_cases.py` builds 98 cases from criterion templates and synthetic profiles, and **code computes the gold label** from the template. Gold follows an open-world rule: *met* or *not met* only when the profile decides it, *unknown* when it is silent. Dev cases use one wording of each criterion and held-out cases another.
+No human labels exist, so `evals/make_cases.py` builds 98 cases from criterion templates (negation, drug classes, substages, strict ages, exceptions, "or") and synthetic profiles, and **code computes the gold label** from the template. Gold follows an open-world rule: *met* or *not met* only when the profile decides it, *unknown* when it is silent. Dev cases use one wording of each criterion and held-out cases another.
 
 `evals/run_evals.py` scores each criterion, repeats every case k=3 times (**pass^3**: all three repeats fully right), and compares the three modes. It also checks profile extraction and the guardrails. Intervals are 95% Wilson.
 
-**Hill-climbing** (`evals/HILLCLIMB.md`): one change per version, same suite, tune on dev, judge on held-out once, never edit a case. v0 made 93% of its errors by grading *unknown* as *not met*. v1 changed one prompt sentence: balanced dev accuracy rose from 76% to 94%. v2 (kept) showed the Checker "not stated" instead of an empty list: dev 100%, and held-out, run once, 99.4% with confident-wrong 0.6% (v1: 92%, 8%).
+**Hill-climbing** (`evals/HILLCLIMB.md`): one change per version, tune on dev, judge on held-out once. An easier first suite saturated at 99-100%, so I replaced it with this harder one and re-measured every version. Balanced dev accuracy: v0 79%, v1 94%, v2 97%; confident-wrong 19%, 5%, 0.1%; pass^3 25%, 70%, 85%. v1: an unlisted treatment is *unknown*. v2: show "not stated", not an empty list. v3 (a drug satisfies its class) was **discarded**: confident-wrong rose. Held-out for v2, once: 99% accuracy, 1% confident-wrong, pass^3 90%.
 
-**The Critic did not earn its cost.** On held-out, fast (no Critic) scored 100%, balanced (with Critic) 99.4%, thinking 99.7%.
+**The Critic did not earn its cost.** On held-out, fast (no Critic) scored 99.2%, balanced (with Critic) 99.0%, thinking 99.0%.
 
 ## Token cost
 
@@ -45,11 +45,11 @@ Measured, Gemini 3.5 Flash through Vertex pricing (LiteLLM rates), held-out case
 
 | Mode | $ per 100 cases | p50 / p90 s | Tokens in / out per case |
 |---|---|---|---|
-| Fast | 0.80 | 7 / 17 | 590 / 799 |
-| Balanced | 2.90 | 12 / 28 | 1,228 / 3,009 |
-| Thinking | 2.75 | 17 / 26 | 1,210 / 2,855 |
+| Fast | 1.01 | 6 / 8 | 619 / 1,018 |
+| Balanced | 3.33 | 13 / 19 | 1,378 / 3,471 |
+| Thinking | 3.37 | 18 / 41 | 1,375 / 3,511 |
 
-A full task (8 real trials, Profiler, Checkers, Critics, Writer) cost **$0.48 and 52 s** in balanced mode (33k in, 47k out). Reasoning tokens dominate: output is about 1.4x input. The first estimate in this file, $0.01 to $0.03, was more than 15x too low. Evals cost $1 to $5 per configuration, paid from course credits.
+A full task (8 real trials, Profiler, Checkers, Critics, Writer) cost **$0.48 and 52 s** in balanced mode (33k in, 47k out). Reasoning tokens dominate: output is about 1.4x input. My first estimate, $0.01 to $0.03, was 15x too low. Evals cost $1 to $5 per configuration, paid from course credits.
 
 ## Metrics
 
@@ -57,10 +57,10 @@ On every run, the Run tab and Langfuse show seconds, tokens and dollars per step
 
 ## Risks
 
-- **The gold labels are ours.** They come from templates, so they are cleaner than real eligibility text and encode the open-world rule. The profile cannot tell "no prior treatment" from "not described" (both `[]`), so both are *unknown*; splitting them needs a schema change. Scores overstate real accuracy.
+- **Gold labels are ours; the suite is synthetic.** They come from templates, so they are cleaner than real eligibility text and encode the open-world rule. The profile cannot tell "no prior treatment" from "not described" (both `[]`), so both are *unknown*; splitting them needs a schema change. Scores overstate real accuracy.
 - **Too many unknowns.** About 81% of verdicts on a real NSCLC run are *unknown*: a profile has few fields and trials ask for labs. Most trials show "no failed criterion", and ranking barely separates them. The fix is a richer profile, not a looser Checker.
 - **Messy text.** CT.gov markdown backslashes broke the verbatim quote check; unescaping once at the source removed those failures.
-- **Critic and reasoning.** Neither measurably helps on this suite, and they double cost and latency. The suite cannot show gains on messy real text, so they stay as options, not defaults of conviction.
-- **Preview models and flakiness.** Gemini 3.1 Pro is a preview. Guardrail accuracy dipped to 89% in thinking mode on held-out, with repeats too few to tell noise from cause.
+- **Critic and reasoning.** Neither measurably helps here, and they double cost and latency. The suite cannot show gains on messy real text, so they stay as options.
+- **Preview models.** Gemini 3.1 Pro is a preview, and only Flash is evaluated.
 - **Search recall.** `query.cond` alone can miss or mis-return trials.
 - **The PHI regex** misses names and addresses; synthetic-only is a policy, not a guarantee.

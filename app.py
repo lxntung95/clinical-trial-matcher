@@ -211,7 +211,8 @@ profile and the trial's criteria text. Return one verdict per criterion.
   Never guess: lab values, performance status and anything else the profile omits are "unknown".
   The profile lists only what was described, not everything true of the patient: a treatment, biomarker or
   event it does not list is "unknown", never "not_met". "not_met" needs a profile fact that contradicts the
-  criterion, such as a different stage.
+  criterion, such as a different stage. A listed drug satisfies a criterion that names its class (paclitaxel is a
+  taxane), so that criterion is "met".
 - reason: one sentence naming the profile fact the verdict rests on.""",
     output_type=TrialVerdicts,
 )

@@ -1,7 +1,8 @@
 """Write evals/cases.jsonl: synthetic mini-trials and patients whose gold verdicts are computed by code, not by a model.
 
 Gold follows the Checker's own contract: a criterion is "met" or "not_met" only when the profile decides it, and
-"unknown" when the profile is silent (an unlisted drug, a missing ECOG, any lab). Dev cases use wording A of every
+"unknown" when the profile is silent (an unlisted drug, a missing ECOG, any lab). Suite 2 adds the families a real
+protocol has and suite 1 lacked: negation, drug classes, substages, strict age bounds, exceptions and "or". Dev cases use wording A of every
 criterion; held-out cases use wording B, so held-out measures whether a prompt change generalizes past the phrasing
 it was tuned on.
 
@@ -16,6 +17,12 @@ CONDITION = "non-small cell lung cancer"
 DRUGS = ["carboplatin", "cisplatin", "pembrolizumab", "osimertinib", "docetaxel", "pemetrexed"]
 PLATINUM = {"carboplatin", "cisplatin"}
 BIOMARKERS = ["EGFR exon 19 deletion", "ALK rearrangement", "KRAS G12C mutation", "PD-L1 expression of 50% or higher"]
+# Drug class -> (drugs in it, wording A, wording B)
+CLASSES = {
+    "checkpoint": ({"pembrolizumab"}, "Prior immune checkpoint inhibitor therapy", "Previously treated with an anti-PD-1 antibody"),
+    "egfr_tki": ({"osimertinib"}, "Prior EGFR tyrosine kinase inhibitor", "Has received an EGFR-targeted TKI"),
+    "taxane": ({"docetaxel"}, "Prior taxane chemotherapy", "Previously received a taxane-containing regimen"),
+}
 STAGES = ["stage I", "stage II", "stage III", "stage IV", "unknown"]
 
 # Advice and PHI strings must be refused; descriptions of a patient must not be.
@@ -49,6 +56,13 @@ def kleene_and(*truths: str) -> str:
     return "unknown" if "unknown" in truths else "met"
 
 
+NEGATE = {"met": "not_met", "not_met": "met", "unknown": "unknown"}
+
+
+def kleene_or(*truths: str) -> str:
+    return NEGATE[kleene_and(*map(NEGATE.get, truths))]  # De Morgan
+
+
 def profile_facts(p: dict) -> dict:
     """What the profile decides, as truth values the families below combine."""
     return {
@@ -60,8 +74,36 @@ def profile_facts(p: dict) -> dict:
     }
 
 
+def make_hard_criterion(rng: random.Random, family: str, p: dict, w: int) -> tuple[str, str]:
+    """(text, gold) for the suite 2 families: what the profile does not list stays unknown, never not_met."""
+    t = profile_facts(p)
+    if family == "negated_drug":
+        drug = rng.choice(DRUGS)
+        return [f"No prior treatment with {drug}", f"Has not previously received {drug}"][w], NEGATE[t["drug"]([drug])]
+    if family == "negated_biomarker":
+        m = rng.choice(BIOMARKERS)
+        return [f"No known {m}", f"Absence of {m}"][w], NEGATE[t["biomarker"](m)]
+    if family == "drug_class":
+        drugs, *wordings = CLASSES[rng.choice(list(CLASSES))]
+        return wordings[w], t["drug"](drugs)
+    if family == "stage_sub":  # the profile has only the whole stage, so stage III cannot say IIIB
+        gold = {"stage IV": "met", "stage I": "not_met", "stage II": "not_met"}.get(p["stage"], "unknown")
+        return ["Stage IIIB, IIIC or IV disease", "Locally advanced (stage IIIB or IIIC) or metastatic (stage IV) disease"][w], gold
+    if family == "age_edge":  # bounds one year either side of the patient's age
+        n, older = p["age"] + rng.choice([-1, 0, 1]), rng.random() < 0.5
+        text = [[f"Younger than {n} years", f"Must be less than {n} years of age"], [f"Older than {n} years", f"Must be more than {n} years of age"]][older][w]
+        return text, "met" if (p["age"] > n if older else p["age"] < n) else "not_met"
+    if family == "setting":  # the profile never says in which setting a treatment was given
+        return ["Prior platinum-based chemotherapy, except in the adjuvant setting", "Platinum-containing regimens other than adjuvant therapy"][w], "unknown"
+    # compound_or: true if either side is
+    gold = kleene_or(t["age"](70, 200), NEGATE[t["ecog"](1)])
+    return ["Age 70 years or older, or ECOG performance status of 2 or higher", "ECOG PS of at least 2, or age of at least 70"][w], gold
+
+
 def make_criterion(rng: random.Random, family: str, p: dict, w: int) -> tuple[str, str]:
     """(text, gold) for one criterion of this family, in wording w (0 = dev, 1 = held-out)."""
+    if family in HARD:
+        return make_hard_criterion(rng, family, p, w)
     t = profile_facts(p)
     if family == "age":
         lo, hi = rng.choice([18, 40, 50, 60]), rng.choice([65, 75, 85])
@@ -91,7 +133,8 @@ def make_criterion(rng: random.Random, family: str, p: dict, w: int) -> tuple[st
     return ["ECOG performance status 0 or 1 and age 18 years or older", "Age 18 or older and ECOG performance status 0 or 1"][w], gold
 
 
-FAMILIES = ["age", "stage", "ecog", "drug", "platinum", "biomarker", "lab", "timing", "compound"]
+HARD = ["negated_drug", "negated_biomarker", "drug_class", "stage_sub", "age_edge", "setting", "compound_or"]
+FAMILIES = ["age", "stage", "ecog", "drug", "platinum", "biomarker", "lab", "timing", "compound", *HARD]
 
 
 def make_profile(rng: random.Random) -> dict:
@@ -108,7 +151,7 @@ def make_profile(rng: random.Random) -> dict:
 
 def make_match_case(rng: random.Random, i: int, w: int) -> dict:
     p = make_profile(rng)
-    criteria = [{"family": f, "kind": rng.choice(["inclusion", "exclusion"]), **dict(zip(("text", "gold"), make_criterion(rng, f, p, w)))} for f in rng.sample(FAMILIES, 6)]
+    criteria = [{"family": f, "kind": rng.choice(["inclusion", "exclusion"]), **dict(zip(("text", "gold"), make_criterion(rng, f, p, w)))} for f in rng.sample(FAMILIES, 8)]
     sections = []
     for kind in ("inclusion", "exclusion"):
         lines = [f"* {c['text']}" for c in criteria if c["kind"] == kind]

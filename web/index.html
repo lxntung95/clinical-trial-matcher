@@ -189,15 +189,18 @@ function search() {
   const button = $("#search-btn");
   button.textContent = "Stop"; button.classList.add("stop"); button.onclick = () => finish("Stopped.");
   button.before(el("div", { class: "dots", "aria-label": "Working" }, el("i"), el("i"), el("i")), timeline);
+  const began = Date.now();
+  let last = "starting";
   source = new EventSource("/run?" + params);
   source.onmessage = (message) => {
     const event = JSON.parse(message.data);
     if (event.type === "start") current.runId = event.run_id;
-    else if (event.type === "activity") { timeline.append(el("div", { text: event.agent + ": " + event.text })); timeline.scrollTop = timeline.scrollHeight; }
+    else if (event.type === "activity") { last = event.agent; timeline.append(el("div", { text: event.agent + ": " + event.text })); timeline.scrollTop = timeline.scrollHeight; }
     else if (event.type === "done") { current.result = event; store.runs.unshift(current); save(); finish(); if (event.trace_id) readTrace(current); }
     else if (event.type === "error") finish(event.message);
   };
-  source.onerror = () => finish("The connection to the server was lost.");
+  // The browser cannot see why a stream ended; the time and the last step tell a crash from a timeout.
+  source.onerror = () => finish(`The live stream from this app's server (/run) closed after ${Math.round((Date.now() - began) / 1000)} s, before the report was done. Last agent to report: ${last}. The server most likely restarted (out of memory, or a deploy) or hit its request time limit. Your profile is kept: press Search trials to retry.`);
 }
 // The Run tab draws this run's trace, read back from Langfuse; the rows are saved with the run.
 async function readTrace(run) {

@@ -2,7 +2,7 @@
 
 Describe a **synthetic** patient in plain words. The agent finds recruiting trials on ClinicalTrials.gov and checks every eligibility criterion as **met**, **not met** or **unknown**, quoting the criterion's exact text as the citation, so a coordinator can shortlist in minutes and knows what to verify with the patient. It gives no medical advice and refuses real identifiers.
 
-**Deployed agent:** https://clinical-trial-matcher-git-6w67a7qwra-ue.a.run.app (behind Columbia IAP; sign in with your columbia.edu account)
+**Deployed agent:** https://clinical-trial-matcher-git-622869374309.us-east1.run.app (behind Columbia IAP; sign in with your columbia.edu account)
 **Evaluation page:** the same site at `/evaluation`
 **Design:** [DESIGN.md](DESIGN.md) · **Hill-climbing log:** [evals/HILLCLIMB.md](evals/HILLCLIMB.md)
 

@@ -4,7 +4,7 @@
 // Several agents: store an AgentContexts on the server (see context_panel.py) and call
 // showContext(sessionId) on every change. The panel draws a timeline: a column per agent and a row
 // per message, at the moment it was written. A sub-agent's fresh context starts where its parent
-// called it; a handoff's copied conversation lines up with the original, dimmed. A dashed line marks
+// called it. A dashed line marks
 // an agent waiting on its own tool call. Columns share the panel's width; past about three on a
 // laptop screen, the panel scrolls sideways. resetContext() empties the panel for a new run.
 
@@ -60,7 +60,6 @@ contextStyle.textContent = `
     .context-msg.new { animation: context-flash 1.5s; }
     .context-msg.thinking { border-color: #ccc; color: #aaa; }
     .context-msg summary { cursor: pointer; color: #666; }
-    .context-msg.copied { opacity: 0.55; }
     @keyframes context-flash { from { background: #fef3c7; } }
     @media (max-width: 800px) {
         body { margin-right: 0; height: auto !important; flex-direction: column; }
@@ -126,7 +125,7 @@ function renderTimeline(events) {
         contextPanel.innerHTML = "";
         contextPanel.className = "timeline";
         contextPanel.appendChild(grid);
-        timeline = { grid, seq: 0, row: 1, agents: [], heads: {}, rows: {}, waiting: {}, rowOf: {}, taken: new Set() };
+        timeline = { grid, seq: 0, row: 1, agents: [], heads: {}, rows: {}, waiting: {} };
     }
     const atBottom = contextPanel.scrollTop + contextPanel.clientHeight >= contextPanel.scrollHeight - 40;
     let last = null;
@@ -138,26 +137,18 @@ function renderTimeline(events) {
 
         const cell = timelineCell(e);
         if (cell) {
-            let row = timeline.rowOf[e.at];
-            // An earlier row, unless this column already has something there
-            if (row !== undefined && timeline.taken.has(e.agent + "|" + row)) row = undefined;
-            if (row === undefined) {
-                // A new row, now. Every other agent waiting on a tool call gets a dashed line through it.
-                row = ++timeline.row;
-                for (const other of timeline.agents) {
-                    if (other !== e.agent && timeline.waiting[other]) {
-                        placeCell(Object.assign(document.createElement("div"), { className: "ctx-wait" }), other, row);
-                    }
+            // A new row, now. Every other agent waiting on a tool call gets a dashed line through it.
+            const row = ++timeline.row;
+            for (const other of timeline.agents) {
+                if (other !== e.agent && timeline.waiting[other]) {
+                    placeCell(Object.assign(document.createElement("div"), { className: "ctx-wait" }), other, row);
                 }
             }
-            timeline.rowOf[e.seq] = row;
-            timeline.taken.add(e.agent + "|" + row);
             placeCell(cell, e.agent, row);
             timeline.rows[e.agent] = (timeline.rows[e.agent] ?? 0) + 1;
         }
         if (e.type === "context") timeline.waiting[e.agent] = false;
-        // Waiting on a tool call: only this agent's own calls count, not one copied from another agent
-        if (e.type === "message" && !e.from) timeline.waiting[e.agent] = e.message.role === "assistant" && !!e.message.tool_calls;
+        if (e.type === "message") timeline.waiting[e.agent] = e.message.role === "assistant" && !!e.message.tool_calls;
     }
     if (!last) return;
     // Mark the agent that changed last, and bring its column into view
@@ -183,11 +174,6 @@ function timelineCell(e) {
     if (e.type === "message") {
         const m = e.message;
         const block = contextBlock(m.role, m.content ?? formatToolCalls(m.tool_calls), true, TIMELINE_FOLD);
-        if (e.from) {
-            // Another agent wrote this: this context shares that agent's conversation
-            block.classList.add("copied");
-            block.querySelector(".role").textContent += " (from " + e.from + ")";
-        }
         return block;
     }
     // A fresh context: an agent's first needs no divider

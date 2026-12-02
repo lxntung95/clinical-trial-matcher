@@ -50,7 +50,7 @@ uv run pytest                           # offline unit tests
 
 ```bash
 uv run python -m evals.make_cases       # regenerate evals/cases.jsonl (deterministic)
-uv run python -m evals.run_evals --model vertex_ai/gemini-3.5-flash --mode balanced --version v0
+uv run python -m evals.run_evals --model google/gemini-3.5-flash --mode balanced --version v0
 # --mode fast | balanced | thinking, --split dev | heldout, --k 3
 ```
 

@@ -7,10 +7,11 @@ import uuid
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import Literal
 
-import litellm
+import google.auth
 import psutil
 import uvicorn
 from agents import (
@@ -18,13 +19,15 @@ from agents import (
     GuardrailFunctionOutput,
     InputGuardrailTripwireTriggered,
     ModelSettings,
+    OpenAIChatCompletionsModel,
     Runner,
     input_guardrail,
 )
-from agents.extensions.models.litellm_model import LitellmModel
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
+from google.auth.transport.requests import Request
 from langfuse import get_client, propagate_attributes
+from openai import AsyncOpenAI
 from openai.types.shared import Reasoning
 from openinference.instrumentation.openai_agents import OpenAIAgentsInstrumentor
 from pydantic import BaseModel, Field, ValidationError
@@ -38,15 +41,32 @@ from context_panel import AgentContexts, PanelHooks, add_context_panel
 OpenAIAgentsInstrumentor().instrument()
 langfuse = get_client()
 
-# A stalled model call would hang the page: give up after 90 s, and retry twice.
-SETTINGS = ModelSettings(extra_args={"vertex_location": "global", "timeout": 90, "num_retries": 2})
-
-# LiteLLM routes the call to Vertex AI, which uses your gcloud credentials. One model runs every agent of a run.
+# One model runs every agent of a run. Vertex AI serves all three through one OpenAI-compatible endpoint.
 MODELS = {
-    "vertex_ai/gemini-3.5-flash": "Gemini 3.5 Flash",
-    "vertex_ai/gemini-3.1-pro-preview": "Gemini 3.1 Pro",
-    "vertex_ai/openai/gpt-oss-120b-maas": "OpenAI gpt-oss-120b",
+    "google/gemini-3.5-flash": "Gemini 3.5 Flash",
+    "google/gemini-3.1-pro-preview": "Gemini 3.1 Pro",
+    "openai/gpt-oss-120b-maas": "OpenAI gpt-oss-120b",
 }
+# USD per token, input and output (reasoning tokens bill as output), from Vertex AI's list prices in Dec 2026.
+PRICE = {
+    "google/gemini-3.5-flash": (1.5e-6, 9e-6),
+    "google/gemini-3.1-pro-preview": (2e-6, 12e-6),
+    "openai/gpt-oss-120b-maas": (9e-8, 3.6e-7),
+}
+
+
+@cache
+def client() -> AsyncOpenAI:
+    """The one model client. Built on first use, so importing the app (and the unit tests) needs no gcloud login."""
+    credentials, project = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
+
+    async def token() -> str:
+        if not credentials.valid:  # an hourly blocking call; the event loop is single-threaded, so no call refreshes twice
+            credentials.refresh(Request())
+        return credentials.token
+
+    # A stalled model call would hang the page: give up after 90 s, and retry twice.
+    return AsyncOpenAI(base_url=f"https://aiplatform.googleapis.com/v1/projects/{project}/locations/global/endpoints/openapi", api_key=token, timeout=90, max_retries=2)
 
 
 @dataclass(frozen=True)
@@ -65,8 +85,8 @@ MODES = {
 
 def tuned(agent: Agent, model: str, mode: Mode, **changes) -> Agent:
     return agent.clone(
-        model=LitellmModel(model=model, api_key="unused"),
-        model_settings=SETTINGS.resolve(ModelSettings(reasoning=mode.reasoning)),
+        model=OpenAIChatCompletionsModel(model=model, openai_client=client()),
+        model_settings=ModelSettings(reasoning=mode.reasoning),
         **changes,
     )
 
@@ -163,14 +183,15 @@ class RunStats(PanelHooks):
 
     async def on_llm_end(self, context, agent, response):
         start, usage = self.started.pop(agent.name), response.usage
-        cost = litellm.cost_per_token(model=self.model, prompt_tokens=usage.input_tokens, completion_tokens=usage.output_tokens)
+        output = usage.output_tokens + usage.output_tokens_details.reasoning_tokens  # Vertex reports reasoning apart from the answer
+        price_in, price_out = PRICE[self.model]
         self.calls.append(
             {
                 "agent": agent.name,
                 "seconds": time.perf_counter() - start,
                 "input_tokens": usage.input_tokens,
-                "output_tokens": usage.output_tokens,
-                "usd": sum(cost),
+                "output_tokens": output,
+                "usd": usage.input_tokens * price_in + output * price_out,
             }
         )
         await super().on_llm_end(context, agent, response)
@@ -409,7 +430,7 @@ def eval_run(name: str):
     return json.loads((RUNS / f"{name}.json").read_text())
 
 
-DEFAULT_MODEL = "vertex_ai/gemini-3.5-flash"
+DEFAULT_MODEL = "google/gemini-3.5-flash"
 
 
 def pick(model: str, mode: str) -> tuple[str, Mode]:

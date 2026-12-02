@@ -1,6 +1,6 @@
 """Run the eval suite once and write evals/runs/<model>-<mode>-<version>-<split>.json.
 
-    uv run python -m evals.run_evals --model vertex_ai/gemini-3.5-flash --mode balanced --version v0
+    uv run python -m evals.run_evals --model google/gemini-3.5-flash --mode balanced --version v0
 
 mode is a mode of the app: fast, balanced or thinking. No Langfuse keys are read here, so nothing is traced.
 Tune on --split dev; judge on --split heldout once, at the end.

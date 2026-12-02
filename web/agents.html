@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Agents · Clinical Trial Matcher</title>
+<link rel="stylesheet" href="/style.css" />
+</head>
+<body class="agents">
+<div id="app">
+  <header>
+    <h1>Clinical Trial Matcher · Agents</h1>
+    <span class="chip">The exact context each agent sent to the model, one column per agent. The server keeps the last 50 runs.</span>
+    <span class="spacer"></span>
+    <a href="/">Back to the matcher</a>
+  </header>
+</div>
+<script src="/context-panel.js"></script>
+<script>showContext(new URLSearchParams(location.search).get("run")).then(() => contextPanel.scrollTo(0, 0)); // a finished run reads from the top</script>
+</body>
+</html>

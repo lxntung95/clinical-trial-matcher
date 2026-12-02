@@ -8,7 +8,7 @@
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
 </head>
-<body class="app">
+<body>
 <div id="app">
   <header>
     <h1>Clinical Trial Matcher</h1>
@@ -40,20 +40,18 @@
       <div class="tabs" role="tablist">
         <button role="tab" aria-selected="true" data-tab="trials">Trials</button>
         <button role="tab" aria-selected="false" data-tab="run">Run</button>
-        <button role="tab" aria-selected="false" data-tab="agents">Agents</button>
         <button role="tab" aria-selected="false" data-tab="sources">Sources</button>
+        <a id="agents-link" target="_blank" rel="noopener" title="Every agent's exact context, on its own page" hidden>Agents ↗</a>
       </div>
       <div class="panes">
         <section class="pane" id="trials-pane" role="tabpanel"></section>
         <section class="pane" id="run-pane" role="tabpanel" hidden></section>
-        <section class="pane" id="agents-pane" role="tabpanel" hidden></section>
         <section class="pane" id="sources-pane" role="tabpanel" hidden></section>
       </div>
     </aside>
   </div>
 </div>
 
-<script src="/context-panel.js"></script>
 <script>
 "use strict";
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -169,12 +167,10 @@ function search() {
   const button = $("#search-btn");
   button.textContent = "Stop"; button.classList.add("stop"); button.onclick = () => finish("Stopped.");
   button.before(el("div", { class: "dots", "aria-label": "Working" }, el("i"), el("i"), el("i")), timeline);
-  resetContext();
   source = new EventSource("/run?" + params);
   source.onmessage = (message) => {
     const event = JSON.parse(message.data);
     if (event.type === "start") current.runId = event.run_id;
-    else if (event.type === "context") showContext(current.runId);
     else if (event.type === "activity") { timeline.append(el("div", { text: event.agent + ": " + event.text })); timeline.scrollTop = timeline.scrollHeight; }
     else if (event.type === "done") { current.result = event; store.runs.unshift(current); save(); finish(); if (event.trace_id) readTrace(current); }
     else if (event.type === "error") finish(event.message);
@@ -230,8 +226,9 @@ function renderEvidence() {
   if (r && !r.trials.length) $("#trials-pane").replaceChildren(empty(r.report));
   $("#run-pane").replaceChildren(...(r ? runPane(r) : [empty("Timings, tokens, cost and memory of the run appear here.")]));
   $("#sources-pane").replaceChildren(...(r ? r.sources.map(sourceCard) : [empty("The search query and every trial record used appear here.")]));
-  if (!current.result) { resetContext(); }
-  else if (current.runId) showContext(current.runId); // the server keeps the last 50 runs' contexts
+  const link = $("#agents-link"); // the server keeps the last 50 runs' contexts
+  link.hidden = !(r && current.runId);
+  link.href = "/agents?run=" + current.runId;
 }
 
 function trialCard(trial, index) {
@@ -246,15 +243,15 @@ function trialCard(trial, index) {
     el("details", {}, el("summary", { text: `${ok} satisfied · ${trial.unknown} unknown · ${trial.failed} failed: show every criterion` }), ...rows));
 }
 
-function lane(label, start, seconds, total, cls = "") {
-  return el("div", { class: "lane" }, el("span", { text: label }), el("div", { class: "track" }, el("i", { class: cls, style: `left:${(100 * start) / total}%;width:${(100 * seconds) / total}%` })), el("span", { text: fmt(seconds) + " s" }));
+function lane(label, start, size, total, cls = "", text = fmt(size) + " s") {
+  return el("div", { class: "lane" }, el("span", { text: label }), el("div", { class: "track" }, el("i", { class: cls, style: `left:${(100 * start) / total}%;width:${(100 * size) / total}%` })), el("span", { text }));
 }
 function runPane(r) {
   const s = r.stats;
   const stat = (value, label) => el("div", { class: "stat" }, el("b", { text: value }), el("span", { text: label }));
-  const byAgent = [...s.calls].sort((a, b) => b.seconds - a.seconds);
+  const byCost = [...s.calls].sort((a, b) => b.usd - a.usd).slice(0, 8);
+  const maxMb = Math.max(...s.steps.map((x) => x.rss_mb));
   const traced = (group, cls) => r.trace.rows.filter((x) => x.group === group).map((x) => lane(x.name, x.start, x.seconds, s.seconds, cls));
-  const row = (cells, tag = "td") => el("tr", {}, ...cells.map((c, i) => el(tag, { class: i ? "n" : "", text: c })));
   return [
     el("div", { class: "stats" }, stat(fmt(s.seconds) + " s", "whole turn"), stat(usd(s.usd), "cost"), stat(s.input_tokens + " / " + s.output_tokens, "tokens in / out"),
       stat(String(s.counts.revised ?? 0), "revised after a critique"), stat(String(s.counts.quotes_dropped ?? 0), "quotes dropped (not verbatim)")),
@@ -265,9 +262,9 @@ function runPane(r) {
       el("div", { class: "water" }, ...traced("agent", "")),
     ] : [el("h4", { text: "Trace" }), el("div", { class: "muted", text: r.trace?.message ?? (r.trace_id ? "Reading this run's trace from Langfuse…" : "This run has no Langfuse trace.") })]),
     el("h4", { text: "Process memory (RSS) after each step" }),
-    el("table", { class: "rows" }, row(["step", "MB"], "th"), ...s.steps.map((x) => row([x.name, fmt(x.rss_mb, 0)]))),
-    el("h4", { text: "Slowest agents" }),
-    el("table", { class: "rows" }, row(["agent", "s", "in", "out", "$"], "th"), ...byAgent.slice(0, 8).map((c) => row([c.agent, fmt(c.seconds), c.input_tokens, c.output_tokens, usd(c.usd)]))),
+    el("div", { class: "water" }, ...s.steps.map((x) => lane(x.name, 0, x.rss_mb, maxMb, "", fmt(x.rss_mb, 0) + " MB"))),
+    el("h4", { text: "Most expensive agents" }),
+    el("div", { class: "water" }, ...byCost.map((c) => lane(c.agent, 0, c.usd, byCost[0].usd, "", usd(c.usd)))),
   ];
 }
 const sourceCard = (src) => el("div", { class: "src" }, el("a", { href: src.url, target: "_blank", rel: "noopener noreferrer", text: src.label }), src.retrieved ? el("div", { class: "muted", text: "retrieved " + src.retrieved }) : null);
@@ -298,7 +295,6 @@ $("#model").addEventListener("change", (e) => { store.prefs.model = e.target.val
   $("#model").replaceChildren(...Object.entries(options.models).map(([id, label]) => el("option", { value: id, text: label, selected: id === (store.prefs.model || options.default_model) })));
   $("#modes").replaceChildren(...Object.entries(options.modes).map(([id, label]) => el("button", { "data-mode": id, onclick: () => pickMode(id), text: label })));
   pickMode(store.prefs.mode || "balanced");
-  $("#agents-pane").append(contextPanel); // the shared panel, moved into its tab
   current = fresh();
   render();
 })();

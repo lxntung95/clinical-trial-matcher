@@ -116,9 +116,8 @@ def _first_line(text, limit: int = 120) -> str:
 
 class PanelHooks(RunHooks):
     """Records each agent's context in contexts, exactly as the model saw it: on_llm_start gets the
-    system prompt and every input item, and on_llm_end gets the reply. emit gets an event per change:
-        {"type": "context", "agent"}            a context changed: call showContext() on the page
-        {"type": "activity", "agent", "text"}   one line per step: started, called a tool
+    system prompt and every input item, and on_llm_end gets the reply. emit gets an event per step:
+        {"type": "activity", "agent", "text"}   started, called a tool, finished
     Subclass it to emit events of your own."""
 
     def __init__(self, contexts: AgentContexts, emit):
@@ -133,11 +132,9 @@ class PanelHooks(RunHooks):
 
     async def on_llm_start(self, context, agent, system_prompt, input_items):
         self.contexts.set(agent.name, from_agents_sdk(system_prompt, [_plain(i) for i in input_items]))
-        self.emit({"type": "context", "agent": agent.name})
 
     async def on_llm_end(self, context, agent, response):
         self.contexts.add(agent.name, from_agents_sdk(None, [_plain(i) for i in response.output]))
-        self.emit({"type": "context", "agent": agent.name})
 
     async def on_tool_start(self, context, agent, tool):
         self.activity(agent.name, f"called {tool.name}")

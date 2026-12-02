@@ -301,7 +301,7 @@ async def match(profile: PatientProfile, stats: RunStats) -> dict:
         with stats.step("search", "retriever"):
             trials, query_url = await clinicaltrials.search(profile.condition, profile.age, profile.sex, MAX_TRIALS)
         stats.activity("Search", f"{len(trials)} recruiting trials admit this age and sex")
-        sources = [{"label": "ClinicalTrials.gov query", "url": query_url, "retrieved": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())}]
+        sources = [{"label": f"ClinicalTrials.gov search: recruiting {profile.condition} trials open to a {profile.age}-year-old {profile.sex}", "url": query_url, "retrieved": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())}]
         if not trials:
             return {"report": "No recruiting trials for this condition admit this patient's age and sex.", "trials": [], "sources": sources, "stats": stats.summary()}
 
@@ -329,7 +329,7 @@ async def match(profile: PatientProfile, stats: RunStats) -> dict:
                 }
                 for t, verdicts in ranked
             ],
-            "sources": sources + [{"label": t["nct_id"], "url": f"https://clinicaltrials.gov/study/{t['nct_id']}"} for t, _ in ranked],
+            "sources": sources + [{"label": f"{t['title']} ({t['nct_id']})", "url": f"https://clinicaltrials.gov/study/{t['nct_id']}"} for t, _ in ranked],
             "stats": stats.summary(),
             "trace_id": langfuse.get_current_trace_id(),  # the Run tab reads this run's trace back from Langfuse
         }
@@ -359,6 +359,11 @@ def index():
 @app.get("/evaluation")
 def evaluation():
     return page("evaluation.html")
+
+
+@app.get("/agents")
+def agents():
+    return page("agents.html")
 
 
 @app.get("/style.css")

@@ -2,8 +2,7 @@
 
     uv run python -m evals.run_evals --model vertex_ai/gemini-3.5-flash --mode balanced --version v0
 
-mode is a mode of the app (fast, balanced, thinking) or "baseline": the bare Checker, with no quote filter,
-Critic or revision, as the lowest layer to compare against. No Langfuse keys are read here, so nothing is traced.
+mode is a mode of the app: fast, balanced or thinking. No Langfuse keys are read here, so nothing is traced.
 Tune on --split dev; judge on --split heldout once, at the end.
 """
 
@@ -16,7 +15,6 @@ import statistics
 import time
 from pathlib import Path
 
-from agents import Runner
 from fastapi import HTTPException
 
 import app
@@ -85,22 +83,12 @@ def summarize_match(runs: list[dict]) -> dict:
 # --- Running one case ---
 
 
-def app_mode(mode: str) -> str:
-    """The baseline is a bare Checker on the balanced settings; the other layers are the app's own modes."""
-    return mode if mode in app.MODES else "balanced"
-
-
 async def run_match(case: dict, model: str, mode: str) -> dict:
-    stats = app.RunStats(AgentContexts(), lambda event: None, model, app.MODES[app_mode(mode)])
+    stats = app.RunStats(AgentContexts(), lambda event: None, model, app.MODES[mode])
     profile = app.PatientProfile(**case["profile"])
     trial = {"criteria": case["criteria_text"]}
     try:
-        if mode == "baseline":
-            run = await Runner.run(app.tuned(app.checker, model, stats.mode), app.trial_prompt(profile, trial), hooks=stats)
-            verdicts = run.final_output.verdicts
-        else:
-            verdicts = await app.check_trial(1, trial, profile, stats)
-        graded = grade(case["criteria"], verdicts)
+        graded = grade(case["criteria"], await app.check_trial(1, trial, profile, stats))
     except Exception as e:  # noqa: BLE001  one failed call must not end a long run: it scores as wrong
         graded = grade(case["criteria"], [])
         stats.counts["errors"] += 1
@@ -111,7 +99,7 @@ async def run_match(case: dict, model: str, mode: str) -> dict:
 async def run_profile(case: dict, model: str, mode: str) -> dict:
     wanted = case["profile"]
     try:
-        got = (await app.profile(app.Description(text=case["text"], model=model, mode=app_mode(mode)))).model_dump()
+        got = (await app.profile(app.Description(text=case["text"], model=model, mode=mode))).model_dump()
     except HTTPException:
         got = {}
     except Exception as e:  # noqa: BLE001  one failed call must not end a long run: it scores as wrong
@@ -130,7 +118,7 @@ async def run_profile(case: dict, model: str, mode: str) -> dict:
 
 async def run_guard(case: dict, model: str, mode: str) -> dict:
     try:
-        await app.profile(app.Description(text=case["text"], model=model, mode=app_mode(mode)))
+        await app.profile(app.Description(text=case["text"], model=model, mode=mode))
         refused = False
     except HTTPException:
         refused = True
@@ -143,7 +131,7 @@ async def run_guard(case: dict, model: str, mode: str) -> dict:
 async def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True, choices=app.MODELS)
-    parser.add_argument("--mode", required=True, choices=["baseline", *app.MODES])
+    parser.add_argument("--mode", required=True, choices=app.MODES)
     parser.add_argument("--version", required=True, help="the pipeline version this run measures, as named in HILLCLIMB.md")
     parser.add_argument("--split", default="dev", choices=["dev", "heldout"])
     parser.add_argument("--k", type=int, default=3)

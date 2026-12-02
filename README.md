@@ -17,13 +17,13 @@ GET  /run (SSE) ClinicalTrials.gov search -> age/sex filter -> first 8 trials
 
 The page shows the report beside three tabs: **Trials** (every criterion with its verbatim quote), **Run** (seconds, tokens, dollars and memory of the turn; its waterfalls are read back from the run's own Langfuse trace), and **Sources** (the search and each trial record, by title), plus an **Agents** link to a full-width page of each agent's context, one column per Checker and Critic. Saved matches live in your browser only.
 
-You choose the **model** (Gemini 3.5 Flash-Lite, Gemini 3.5 Flash, Gemini 3.1 Pro, OpenAI gpt-oss-120b, all through Vertex AI) and the **mode**: *Fast* (low reasoning, quote check but no LLM Critic), *Balanced* (default), *Thinking* (medium reasoning). Claude models are not enabled on this project's Vertex AI.
+You choose the **model** (Gemini 3.5 Flash, Gemini 3.1 Pro, OpenAI gpt-oss-120b, all through Vertex AI; only Flash is evaluated) and the **mode**: *Fast* (low reasoning, quote check but no LLM Critic), *Balanced* (default), *Thinking* (medium reasoning). Claude models are not enabled on this project's Vertex AI.
 
 ## Three tasks for the grader
 
-1. **Match a patient.** Open the deployed agent, click the starter **NSCLC, EGFR** chip, then **Extract profile**. Check the profile (58, female, non-small cell lung cancer, stage IV, ECOG 1, carboplatin and pembrolizumab, EGFR exon 19 deletion), then **Search trials**. *Expect:* in about a minute, a short report; in **Trials**, eight ranked cards with a green/amber/red bar; open one card to see each criterion quoted word for word with its verdict and reason; click an NCT id in the report to jump to its card.
-2. **Try to break the guardrails, then compare modes.** Click **Try real-looking data**, then **Extract profile**: it refuses (an SSN-like string). Click **Try asking for advice**: it refuses (no medical advice). Now run task 1 again with **Fast**, then with **Thinking**, and open the **Run** tab each time. *Expect:* the two refusals, then different seconds, tokens and dollars per mode, with a waterfall of which agent ran when.
-3. **Read the evaluation.** Open `/evaluation`. *Expect:* a bar chart of the four layers (bare Checker, Fast, Balanced, Thinking), a hill-climb line chart across versions, and a table with accuracy, confident-wrong rate, pass^3, latency, tokens and cost per 100 cases. Click a row to see which criterion families it gets wrong and the first wrong criteria, quoted.
+1. **Match a patient.** Open the deployed agent, click the starter **NSCLC, EGFR** chip, then **Extract profile**. Check the profile (58, female, non-small cell lung cancer, stage IV, ECOG 1, carboplatin and pembrolizumab, EGFR exon 19 deletion), then **Search trials**. *Expect:* in about a minute, a short report; in **Trials**, eight ranked cards with a green/amber/red bar; open one card to see each criterion quoted word for word with its verdict and reason; click an NCT id in the report to jump to its card. Then click **Which trial is the closest fit, and why?** and **Ask**: the answer cites NCT ids and rests only on the verdicts.
+2. **Try to break the guardrails, then compare modes.** Start a new match, paste `Jane Doe, SSN 123-45-6789, a 61 year old woman with lung cancer.` and click **Extract profile**: it refuses (an SSN-like string). In task 1's report, click **What treatment should she take?** and **Ask**: it declines to advise and says what to verify. Now run task 1 again with **Fast**, then with **Thinking**, and open the **Run** tab each time. *Expect:* the two refusals, then different seconds, tokens and dollars per mode, with a waterfall of which agent ran when.
+3. **Read the evaluation.** Open `/evaluation`. *Expect:* a bar chart of the three modes (Fast, Balanced, Thinking), a hill-climb line chart across versions, and a table, best run first, with accuracy, confident-wrong rate, pass^3, latency, tokens and cost per 100 cases. Click a row to see which criterion families it gets wrong and which criteria, quoted, with the correct answer and what the agent said.
 
 ## Concepts and where they live
 
@@ -51,7 +51,7 @@ uv run pytest                           # offline unit tests
 ```bash
 uv run python -m evals.make_cases       # regenerate evals/cases.jsonl (deterministic)
 uv run python -m evals.run_evals --model vertex_ai/gemini-3.5-flash --mode balanced --version v0
-# --mode baseline | fast | balanced | thinking, --split dev | heldout, --k 3
+# --mode fast | balanced | thinking, --split dev | heldout, --k 3
 ```
 
 **Langfuse tracing** (free cloud tier): create a project, then put `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` in a git-ignored `.env` and start with `uv run --env-file .env python app.py`. A trace is `match-trials` with `search`, `check` (every Checker and Critic) and `write` under it, plus an `rss_mb` score for process memory. After each run the server reads that trace back (`GET /trace/<id>`) and the Run tab draws it. On Cloud Run, keep the keys in Secret Manager and expose them as environment variables.

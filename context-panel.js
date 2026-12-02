@@ -17,8 +17,8 @@ contextStyle.textContent = `
         width: var(--context-width);
         overflow-y: auto;
         padding: 1.5rem;
-        background: #fafafa;
-        border-left: 1px solid #e0e0e0;
+        background: var(--surface);
+        border-left: 1px solid var(--border);
         font-family: ui-monospace, monospace;
         font-size: 0.75rem;
     }
@@ -27,7 +27,7 @@ contextStyle.textContent = `
         font-size: 0.75rem;
         text-transform: uppercase;
         letter-spacing: 0.05em;
-        color: #999;
+        color: var(--muted);
     }
     #context-panel h2 { margin-bottom: 1rem; }
     /* Several agents: a timeline grid, one column per agent */
@@ -36,31 +36,31 @@ contextStyle.textContent = `
     .ctx-grid { display: grid; grid-template-columns: repeat(var(--ctx-cols, 1), minmax(16rem, 1fr)); column-gap: 1rem; }
     .ctx-head {
         position: sticky; top: 0; z-index: 1;
-        background: #fafafa;
+        background: var(--surface);
         padding: 1rem 0 0.6rem;
         border-top: 3px solid transparent;
         margin-bottom: 0.5rem;
     }
-    .ctx-head.active { color: #000; border-top-color: #000; }
-    .ctx-wait { border-left: 2px dashed #ccc; margin-left: 1px; }
-    .ctx-note { font-family: system-ui, sans-serif; color: #999; padding: 0.2rem 0.75rem; margin-bottom: 0.5rem; }
-    .ctx-note.divider { border-top: 1px solid #ccc; padding-top: 0.5rem; }
+    .ctx-head.active { color: var(--text); border-top-color: var(--text); }
+    .ctx-wait { border-left: 2px dashed var(--border); margin-left: 1px; }
+    .ctx-note { font-family: system-ui, sans-serif; color: var(--muted); padding: 0.2rem 0.75rem; margin-bottom: 0.5rem; }
+    .ctx-note.divider { border-top: 1px solid var(--border); padding-top: 0.5rem; }
     .context-msg {
-        border-left: 3px solid #999;
+        border-left: 3px solid var(--muted);
         padding: 0.4rem 0.75rem;
         margin-bottom: 0.5rem;
         white-space: pre-wrap;
         word-break: break-word;
     }
     .context-msg .role { font-weight: bold; }
-    .context-msg.system { border-color: #dc2626; }
-    .context-msg.user { border-color: #16a34a; }
-    .context-msg.assistant { border-color: #2563eb; }
-    .context-msg.tool { border-color: #f59e0b; }
+    .context-msg.system { border-color: var(--failed); }
+    .context-msg.user { border-color: var(--met); }
+    .context-msg.assistant { border-color: var(--accent); }
+    .context-msg.tool { border-color: var(--unknown); }
     .context-msg.new { animation: context-flash 1.5s; }
-    .context-msg.thinking { border-color: #ccc; color: #aaa; }
-    .context-msg summary { cursor: pointer; color: #666; }
-    @keyframes context-flash { from { background: #fef3c7; } }
+    .context-msg.thinking { border-color: var(--border); color: var(--muted); }
+    .context-msg summary { cursor: pointer; color: var(--muted); }
+    @keyframes context-flash { from { background: var(--unknown-soft); } }
     @media (max-width: 800px) {
         body { margin-right: 0; height: auto !important; flex-direction: column; }
         #context-panel { position: static; width: 100%; border-left: none; }

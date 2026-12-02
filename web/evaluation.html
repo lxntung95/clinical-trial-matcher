@@ -18,6 +18,7 @@
   table.rows { font-size: 13px; } table.rows tr.pick { cursor: pointer; } table.rows tr.pick:hover, table.rows tr.on { background: var(--accent-soft); }
   .tablewrap { overflow-x: auto; }
   .card h3 { margin: 0 0 8px; font-size: 15px; }
+  .card ul { margin: 4px 0 8px; padding-left: 20px; }
 </style>
 </head>
 <body>
@@ -30,8 +31,23 @@
   <div class="page">
     <div class="card">
       <h3>What this measures, and what it cannot</h3>
-      <p>Every gold label is computed by code from the template that wrote the criterion, not by a person or a model, so there is no judge to disagree with. A criterion is <b>met</b> or <b>not met</b> only when the profile decides it, and <b>unknown</b> when the profile is silent (an unlisted drug, a missing ECOG, any lab value). That open-world rule is a design choice, not ground truth: a reader could argue a listed drug history is complete.</p>
-      <p><b>Confident-wrong</b> is the error that matters: a met or not-met verdict the profile does not support. <b>pass^k</b> (k = 3) counts a case only if all three repeats got every criterion right. Intervals are 95% Wilson intervals over criteria, which are not fully independent, so they are optimistic. Cases are synthetic and cleaner than real eligibility text. Dev cases use one wording of each criterion and held-out cases another; tune on dev, judge on held-out once.</p>
+      <ul>
+        <li><b>Gold labels come from code, not from people or models.</b>
+          <ul>
+            <li>A template writes each criterion and its correct answer, so there is no judge to disagree with.</li>
+            <li>Open-world rule: <b>met</b> or <b>not met</b> only when the profile decides it, <b>unknown</b> when it is silent (an unlisted drug, a missing ECOG, any lab value). That is a design choice, not ground truth: a reader could argue a listed drug history is complete.</li>
+          </ul></li>
+        <li><b>Confident-wrong is the error that matters.</b>
+          <ul><li>A met or not-met verdict the profile does not support, which a coordinator cannot see.</li></ul></li>
+        <li><b>pass^3 is the strict score.</b>
+          <ul><li>A case counts only if all three repeats got every criterion right.</li></ul></li>
+        <li><b>Read the numbers with care.</b>
+          <ul>
+            <li>Intervals are 95% Wilson intervals over criteria, which are not fully independent, so they are optimistic.</li>
+            <li>Cases are synthetic and cleaner than real eligibility text.</li>
+            <li>Dev cases use one wording of each criterion and held-out cases another: tune on dev, judge on held-out once.</li>
+          </ul></li>
+      </ul>
       <div class="filters">
         <label>Model <select id="model"></select></label>
         <label>Split <select id="split"><option value="dev">dev</option><option value="heldout">held-out</option></select></label>
@@ -42,7 +58,7 @@
       <div class="card"><h3 id="layers-title">Layers</h3><div class="canvas"><canvas id="layers"></canvas></div></div>
       <div class="card"><h3>Hill-climb: one change per version</h3><div class="canvas"><canvas id="history"></canvas></div></div>
     </div>
-    <div class="card"><h3>All runs for this model and split</h3><div class="tablewrap" id="table"></div><p class="muted">Click a run to see where it goes wrong.</p></div>
+    <div class="card"><h3>All runs for this model and split, best to worst</h3><div class="tablewrap" id="table"></div><p class="muted">Click a run to see where it goes wrong.</p></div>
     <div class="card" id="drill" hidden></div>
   </div>
 </div>
@@ -62,7 +78,7 @@ const el = (tag, attrs = {}, ...kids) => {
 };
 const pct = (m) => (100 * m.rate).toFixed(0) + "%";
 const ci = (m) => `${(100 * m.ci[0]).toFixed(0)}–${(100 * m.ci[1]).toFixed(0)}%`;
-const LAYERS = ["baseline", "fast", "balanced", "thinking"];
+const LAYERS = ["fast", "balanced", "thinking"];
 const version = (v) => Number(v.replace(/\D/g, "")); // v0, v1, v2 ...
 
 let runs = [], models = {}, charts = {};
@@ -85,11 +101,11 @@ function draw() {
   const mine = runs.filter((r) => r.meta.model === model && r.meta.split === split);
   const latest = Math.max(...mine.map((r) => version(r.meta.version)), 0);
   const layers = LAYERS.map((l) => mine.find((r) => r.meta.mode === l && version(r.meta.version) === latest));
-  $("#layers-title").textContent = `Layers at v${latest}: bare Checker, then the app's three modes`;
+  $("#layers-title").textContent = `The app's three modes at v${latest}`;
   chart("layers", { type: "bar", data: { labels: LAYERS, datasets: datasets(layers) }, options: options(layers) });
   const history = mine.filter((r) => r.meta.mode === mode).sort((a, b) => version(a.meta.version) - version(b.meta.version));
   chart("history", { type: "line", data: { labels: history.map((r) => r.meta.version), datasets: datasets(history) }, options: options(history) });
-  $("#table").replaceChildren(table(mine.sort((a, b) => version(a.meta.version) - version(b.meta.version) || LAYERS.indexOf(a.meta.mode) - LAYERS.indexOf(b.meta.mode))));
+  $("#table").replaceChildren(table(mine.sort((a, b) => b.summary.match.accuracy.rate - a.summary.match.accuracy.rate || a.summary.match.confident_wrong.rate - b.summary.match.confident_wrong.rate)));
 }
 
 function table(rows) {
@@ -112,12 +128,21 @@ async function drill(name) {
     f.n++; f.right += g.got === g.gold; f.wrong += g.got !== g.gold && g.got !== "unknown" && g.got != null;
   }
   const rows = Object.entries(families).sort((a, b) => a[1].right / a[1].n - b[1].right / b[1].n).map(([name, f]) => el("tr", {}, el("td", { text: name }), el("td", { class: "n", text: f.n }), el("td", { class: "n", text: (100 * f.right / f.n).toFixed(0) + "%" }), el("td", { class: "n", text: (100 * f.wrong / f.n).toFixed(0) + "%" })));
-  const wrong = graded.filter((g) => g.got !== g.gold).slice(0, 30).map((g) => el("tr", {}, el("td", { class: "mono", text: g.case }), el("td", { text: g.text }), el("td", { text: g.gold }), el("td", { text: g.got ?? "no verdict" })));
+  const wrong = new Map(); // the same criterion wrong in several repeats or cases is one row
+  for (const g of graded) {
+    if (g.got === g.gold) continue;
+    const said = g.got ?? "no verdict", key = [g.text, g.gold, said].join("|");
+    const entry = wrong.get(key) ?? { text: g.text, gold: g.gold, said, n: 0 };
+    entry.n++;
+    wrong.set(key, entry);
+  }
+  const top = [...wrong.values()].sort((a, b) => b.n - a.n).slice(0, 15).map((w) => el("tr", {}, el("td", { text: w.text }), el("td", { text: w.gold }), el("td", { text: w.said }), el("td", { class: "n", text: w.n })));
   $("#drill").replaceChildren(
     el("h3", { text: `${run.meta.model.split("/").pop()} · ${run.meta.mode} · ${run.meta.version} · ${run.meta.split}: where it goes wrong` }),
     el("table", { class: "rows" }, el("tr", {}, ...["criterion family", "criteria", "accuracy", "confident-wrong"].map((h) => el("th", { text: h }))), ...rows),
-    el("h4", { text: `First ${wrong.length} wrong criteria` }),
-    el("table", { class: "rows" }, el("tr", {}, ...["case", "criterion (verbatim)", "gold", "got"].map((h) => el("th", { text: h }))), ...wrong));
+    el("h4", { text: `Wrong criteria, most frequent first (${top.length} of ${wrong.size} distinct)` }),
+    el("p", { class: "muted", text: "Correct answer: what code computed from the criterion's template (unknown when the profile does not say). Agent said: the verdict the run returned. Times: how often it was wrong across repeats and cases." }),
+    el("table", { class: "rows" }, el("tr", {}, ...["criterion (verbatim)", "correct answer (code)", "agent said", "times"].map((h) => el("th", { text: h }))), ...top));
   $("#drill").hidden = false;
   $("#drill").scrollIntoView({ behavior: "smooth" });
 }

@@ -1,15 +1,15 @@
 :root {
   --bg: #f5f7fa; --surface: #fff; --surface-2: #eef1f6; --border: #d9dfe8; --text: #17202e; --muted: #5a6779;
-  --accent: #3454d1; --accent-ink: #fff; --accent-soft: #e3e9fc; --focus: #0b5fff;
+  --accent: #3454d1; --accent-ink: #fff; --accent-soft: #e3e9fc; --accent-2: #7c3aed; --focus: #0b5fff;
   --met: #16794c; --met-soft: #dcf3e7; --unknown: #946200; --unknown-soft: #fbefd0; --failed: #b42318; --failed-soft: #fde8e6;
   --shadow: 0 1px 2px rgba(23, 32, 46, .08), 0 6px 20px rgba(23, 32, 46, .06);
   --sans: system-ui, -apple-system, "Segoe UI", sans-serif; --mono: ui-monospace, Menlo, monospace;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0f141b; --surface: #171e28; --surface-2: #1f2835; --border: #2c3748; --text: #e6ecf4; --muted: #9aa8bb;
-    --accent: #7c97ff; --accent-ink: #0b1226; --accent-soft: #232f55; --focus: #7aa7ff;
-    --met: #4ade98; --met-soft: #123324; --unknown: #f0b84d; --unknown-soft: #3a2c0c; --failed: #ff8a7d; --failed-soft: #3a1b18;
+    --bg: #0a1018; --surface: #111a27; --surface-2: #182436; --border: #25344a; --text: #e8eef7; --muted: #98a7bd;
+    --accent: #4cc9f0; --accent-ink: #06222d; --accent-soft: #11364a; --accent-2: #a78bfa; --focus: #7dd3fc;
+    --met: #34d399; --met-soft: #0e3a2b; --unknown: #fbbf24; --unknown-soft: #3d300c; --failed: #fb7185; --failed-soft: #40181f;
     --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 6px 20px rgba(0, 0, 0, .3);
   }
 }
@@ -27,7 +27,7 @@ a { color: var(--accent); }
 #app { display: grid; grid-template-rows: 52px 1fr; height: 100%; }
 header { display: flex; align-items: center; gap: 12px; padding: 0 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
 header h1 { font-size: 17px; margin: 0; font-weight: 650; white-space: nowrap; }
-.chip { font-size: 12px; padding: 3px 10px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
+.chip { font-size: 12px; padding: 3px 10px; border-radius: 999px; background: var(--surface-2); color: var(--accent-2); white-space: nowrap; }
 #layout { display: grid; grid-template-columns: 250px minmax(0, 1fr) 440px; min-height: 0; }
 #sidebar, #evidence { background: var(--surface); display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 #sidebar { border-right: 1px solid var(--border); }
@@ -72,7 +72,6 @@ main { display: grid; grid-template-rows: 1fr auto; min-height: 0; min-width: 0;
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .chipbtn { border: 1px solid var(--border); background: var(--surface); border-radius: 999px; padding: 6px 14px; cursor: pointer; text-align: left; }
 .chipbtn:hover { border-color: var(--accent); background: var(--accent-soft); }
-.chipbtn.risky { border-style: dashed; }
 
 .profile { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin: 10px 0; }
 .profile label { display: flex; flex-direction: column; font-size: 12px; color: var(--muted); gap: 2px; }
@@ -129,6 +128,7 @@ footer { padding: 8px 16px 14px; }
 .lane .track { position: relative; height: 10px; background: var(--surface-2); border-radius: 5px; }
 .lane .track i { position: absolute; top: 0; bottom: 0; background: var(--accent); border-radius: 5px; min-width: 2px; }
 .lane .track i.step { background: var(--met); }
+.lane .track i.alt { background: var(--accent-2); }
 .rows { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 14px; }
 .rows th, .rows td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--border); }
 .rows td.n, .rows th.n { text-align: right; font-family: var(--mono); }

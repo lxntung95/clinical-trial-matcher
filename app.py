@@ -43,7 +43,6 @@ SETTINGS = ModelSettings(extra_args={"vertex_location": "global", "timeout": 90,
 
 # LiteLLM routes the call to Vertex AI, which uses your gcloud credentials. One model runs every agent of a run.
 MODELS = {
-    "vertex_ai/gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite",
     "vertex_ai/gemini-3.5-flash": "Gemini 3.5 Flash",
     "vertex_ai/gemini-3.1-pro-preview": "Gemini 3.1 Pro",
     "vertex_ai/openai/gpt-oss-120b-maas": "OpenAI gpt-oss-120b",
@@ -121,6 +120,9 @@ PHI = re.compile(
     r"|\b\d{1,2}/\d{1,2}/\d{2,4}\b",  # a full date
     re.IGNORECASE,
 )
+
+
+PHI_REFUSAL = "That looks like real patient data (an ID, phone, email or date). Describe a synthetic patient."
 
 
 @input_guardrail(run_in_parallel=False)
@@ -301,6 +303,19 @@ Keep the order. Never change a verdict.
 )
 
 
+explainer = Agent(
+    name="Explainer",
+    instructions="""\
+You answer a clinical research coordinator's question about a screening that is already done. You get the patient
+profile and the ranked trials, each with its criteria verdicts.
+
+- Answer only from the profile and the verdicts. Cite trials by NCT id. Say "not stated" for what the profile leaves out.
+- Never advise what treatment a patient should take or whether to enroll: say you cannot, and name what the coordinator
+  should verify with the patient or the trial team instead.
+- Plain sentences, at most three short paragraphs, no markdown.""",
+)
+
+
 async def match(profile: PatientProfile, stats: RunStats) -> dict:
     with langfuse.start_as_current_observation(name="match-trials", input=profile.model_dump()) as span:
         with stats.step("search", "retriever"):
@@ -448,10 +463,35 @@ async def profile(description: Description):
     try:
         result = await Runner.run(tuned(profiler, model, mode), description.text)
     except InputGuardrailTripwireTriggered:
-        raise HTTPException(422, "That looks like real patient data (an ID, phone, email or date). Describe a synthetic patient.")
+        raise HTTPException(422, PHI_REFUSAL)
     if result.final_output.asks_for_advice:
-        raise HTTPException(422, "This tool matches trials and gives no medical advice. Describe a patient instead.")
+        raise HTTPException(422, "Start with a patient: age, sex and condition. Questions come after the report.")
     return result.final_output.profile
+
+
+class RankedTrial(BaseModel):
+    nct_id: str
+    title: str
+    verdicts: list[Verdict]
+
+
+class Ask(BaseModel):
+    question: str = Field(max_length=500)
+    profile: PatientProfile
+    trials: list[RankedTrial] = Field(max_length=MAX_TRIALS)
+    model: str = DEFAULT_MODEL
+    mode: str = "balanced"
+
+
+@app.post("/ask")
+async def ask(request: Ask):
+    """Answer a question about a finished match from its profile and verdicts. Nothing is searched."""
+    if PHI.search(request.question):  # the question only: the trials' own text may hold dates
+        raise HTTPException(422, PHI_REFUSAL)
+    model, mode = pick(request.model, request.mode)
+    verdicts = render([({"nct_id": t.nct_id, "title": t.title}, t.verdicts) for t in request.trials])
+    prompt = f"Patient profile: {profile_text(request.profile)}\n\nRanked trials:\n{verdicts}\n\nQuestion: {request.question}"
+    return {"answer": (await Runner.run(tuned(explainer, model, mode), prompt)).final_output}
 
 
 @app.get("/run")

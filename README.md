@@ -15,7 +15,7 @@ GET  /run (SSE) ClinicalTrials.gov search -> age/sex filter -> first 8 trials
                 rank in code -> Writer (sees only the ranked verdicts) -> report
 ```
 
-The page shows the report beside four tabs: **Trials** (every criterion with its verbatim quote), **Run** (seconds, tokens, dollars and memory of the turn, by step and by agent), **Agents** (each agent's context, one column per Checker and Critic) and **Sources** (the exact search URL and each trial record). Saved matches live in your browser only.
+The page shows the report beside four tabs: **Trials** (every criterion with its verbatim quote), **Run** (seconds, tokens, dollars and memory of the turn; its waterfalls are read back from the run's own Langfuse trace), **Agents** (each agent's context, one column per Checker and Critic) and **Sources** (the exact search URL and each trial record). Saved matches live in your browser only.
 
 You choose the **model** (Gemini 3.5 Flash-Lite, Gemini 3.5 Flash, Gemini 3.1 Pro, OpenAI gpt-oss-120b, all through Vertex AI) and the **mode**: *Fast* (low reasoning, quote check but no LLM Critic), *Balanced* (default), *Thinking* (medium reasoning). Claude models are not enabled on this project's Vertex AI.
 
@@ -36,7 +36,7 @@ You choose the **model** (Gemini 3.5 Flash-Lite, Gemini 3.5 Flash, Gemini 3.1 Pr
 | Generator / critic | `app.py`: `checker`, `critic`, the code quote check and one revision in `check_trial()` |
 | Offline eval suite with pass^k | `evals/make_cases.py`, `evals/run_evals.py`, `web/evaluation.html` |
 | Hill-climbing write-up | `evals/HILLCLIMB.md` |
-| Observability with Langfuse | `app.py`: `OpenAIAgentsInstrumentor`, `RunStats.step()`, `propagate_attributes` |
+| Observability with Langfuse | `app.py`: `OpenAIAgentsInstrumentor`, `RunStats.step()`, `propagate_attributes`, `/trace` |
 
 ## Run it
 
@@ -54,7 +54,7 @@ uv run python -m evals.run_evals --model vertex_ai/gemini-3.5-flash --mode balan
 # --mode baseline | fast | balanced | thinking, --split dev | heldout, --k 3
 ```
 
-**Langfuse tracing** (free cloud tier): create a project, then put `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` in a git-ignored `.env` and start with `uv run --env-file .env python app.py`. A trace is `match-trials` with `search`, `check` (every Checker and Critic) and `write` under it, plus an `rss_mb` score for process memory. On Cloud Run, keep the keys in Secret Manager and expose them as environment variables.
+**Langfuse tracing** (free cloud tier): create a project, then put `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` in a git-ignored `.env` and start with `uv run --env-file .env python app.py`. A trace is `match-trials` with `search`, `check` (every Checker and Critic) and `write` under it, plus an `rss_mb` score for process memory. After each run the server reads that trace back (`GET /trace/<id>`) and the Run tab draws it. On Cloud Run, keep the keys in Secret Manager and expose them as environment variables.
 
 ## Limits
 

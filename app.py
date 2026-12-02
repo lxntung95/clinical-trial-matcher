@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import re
 import time
 import uuid
@@ -143,7 +144,7 @@ Set asks_for_advice when the user asks what treatment to take or what to do inst
 
 
 class RunStats(PanelHooks):
-    """The panel hooks, plus the seconds, tokens and dollars of every model call and the seconds and memory of every step."""
+    """The panel hooks, plus the seconds, tokens and dollars of every model call and the memory after every step."""
 
     def __init__(self, contexts: AgentContexts, emit, model: str, mode: Mode):
         super().__init__(contexts, emit)
@@ -164,7 +165,6 @@ class RunStats(PanelHooks):
         self.calls.append(
             {
                 "agent": agent.name,
-                "start": start - self.t0,
                 "seconds": time.perf_counter() - start,
                 "input_tokens": usage.input_tokens,
                 "output_tokens": usage.output_tokens,
@@ -175,14 +175,11 @@ class RunStats(PanelHooks):
 
     @contextmanager
     def step(self, name: str, as_type: str = "span"):
-        """Time one stage of the pipeline: a Langfuse span, and the process memory when it ends."""
+        """Run one stage of the pipeline in a Langfuse span, and note the process memory when it ends."""
         self.activity("Pipeline", name)
-        start = time.perf_counter()
         with langfuse.start_as_current_observation(name=name, as_type=as_type):
             yield
-        self.steps.append(
-            {"name": name, "start": start - self.t0, "seconds": time.perf_counter() - start, "rss_mb": psutil.Process().memory_info().rss / 2**20}
-        )
+        self.steps.append({"name": name, "rss_mb": psutil.Process().memory_info().rss / 2**20})
 
     def summary(self) -> dict:
         return {
@@ -334,6 +331,7 @@ async def match(profile: PatientProfile, stats: RunStats) -> dict:
             ],
             "sources": sources + [{"label": t["nct_id"], "url": f"https://clinicaltrials.gov/study/{t['nct_id']}"} for t, _ in ranked],
             "stats": stats.summary(),
+            "trace_id": langfuse.get_current_trace_id(),  # the Run tab reads this run's trace back from Langfuse
         }
 
 
@@ -398,6 +396,33 @@ def pick(model: str, mode: str) -> tuple[str, Mode]:
 @app.get("/models")
 def models():
     return {"models": MODELS, "modes": {key: mode.label for key, mode in MODES.items()}, "default_model": DEFAULT_MODEL}
+
+
+@app.get("/trace/{trace_id}")
+def trace(trace_id: str):
+    """One run's own Langfuse trace, trimmed to the bars the Run tab draws. Waits for Langfuse to ingest it."""
+    if not re.fullmatch(r"[0-9a-f]{32}", trace_id):
+        raise HTTPException(422, "Not a trace id.")
+    if not os.environ.get("LANGFUSE_PUBLIC_KEY"):
+        return {"rows": None, "message": "Langfuse is not configured on this server."}
+    seen = -1
+    for _ in range(10):  # ingestion is eventual: done when the root has ended and the count stopped growing
+        observations = langfuse.api.observations.get_many(trace_id=trace_id, fields="core,basic", limit=1000).data
+        root = next((o for o in observations if o.name == "match-trials"), None)
+        if root and root.end_time and len(observations) == seen:
+            break
+        seen = len(observations)
+        time.sleep(2)
+    else:
+        return {"rows": None, "message": "Langfuse has not ingested this run's trace yet."}
+    # Our own steps, and each agent's span (a revised Checker has a second one). Langfuse's wrapper spans are skipped.
+    steps = ("search", "check", "write")
+    rows = [
+        {"name": o.name, "group": "step" if o.name in steps else "agent", "start": (o.start_time - root.start_time).total_seconds(), "seconds": (o.end_time - o.start_time).total_seconds()}
+        for o in observations
+        if o.end_time and (o.name in steps or (o.type == "AGENT" and o.name != "Agent workflow"))
+    ]
+    return {"rows": sorted(rows, key=lambda r: (r["group"] != "step", r["start"], r["name"]))}
 
 
 class Description(BaseModel):

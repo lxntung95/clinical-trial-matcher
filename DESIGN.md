@@ -23,7 +23,7 @@ GET /run?profile&model&mode (SSE)
 - **Quote check** is code: a quote must be a verbatim substring of the trial text, or the verdict is dropped. **Critic** (LLM) then audits the verdicts, with at most one revision.
 - **Ranking** is code: a failed inclusion or an applying exclusion drops the trial; the rest sort by fewest unknowns. The **Writer** sees only ranked verdicts.
 - **Model and mode** are chosen by the user. One model runs every agent of a run: Gemini 3.5 Flash-Lite, 3.5 Flash, 3.1 Pro, or OpenAI gpt-oss-120b. Modes: *fast* (low reasoning, no LLM Critic), *balanced*, *thinking* (medium reasoning). Claude is not enabled on this Vertex project.
-- **Observability**: Langfuse traces, with spans per step and an `rss_mb` score; the Run tab shows the same seconds, tokens, dollars and memory without Langfuse.
+- **Observability**: Langfuse traces, with spans per step and an `rss_mb` score; after each run the Run tab reads that run's trace back from Langfuse and draws its waterfalls, beside the in-app tokens, dollars and memory.
 - **Deploy**: Cloud Run from GitHub, behind IAP.
 
 Concepts: structured output, human-in-the-loop, guardrails, parallel fan-out, generator/critic, offline eval with pass^k, hill-climbing, tracing. The README maps each to a file.

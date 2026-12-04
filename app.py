@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 import re
 import time
@@ -39,7 +40,10 @@ from context_panel import AgentContexts, PanelHooks, add_context_panel
 # exporter (which uploads to OpenAI), and the Langfuse client exports them. It reads
 # LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY and LANGFUSE_BASE_URL; without them it warns and exports nothing.
 OpenAIAgentsInstrumentor().instrument()
+if "K_REVISION" in os.environ:  # on Cloud Run, tie each trace to the deployed revision
+    os.environ.setdefault("LANGFUSE_RELEASE", os.environ["K_REVISION"])
 langfuse = get_client()
+logger = logging.getLogger(__name__)
 
 # One model runs every agent of a run. Vertex AI serves all three through one OpenAI-compatible endpoint.
 MODELS = {
@@ -383,7 +387,8 @@ HERE = Path(__file__).parent
 # run_id -> every agent's context, in order. In-memory, single process. The context panel reads it.
 sessions: dict[str, AgentContexts] = {}
 
-app = FastAPI()
+# FastAPI's own request spans are not exported by Langfuse, so they would leave each trace's root with a missing parent.
+app = FastAPI(telemetry={"tracing": False})
 add_context_panel(app, sessions)
 
 
@@ -453,7 +458,8 @@ def trace(trace_id: str):
         return {"rows": None, "message": "Langfuse is not configured on this server."}
     seen = -1
     for _ in range(10):  # ingestion is eventual: done when the root has ended and the count stopped growing
-        observations = langfuse.api.observations.get_many(trace_id=trace_id, fields="core,basic", limit=1000).data
+        # The query can outlast the client's 5 s default.
+        observations = langfuse.api.observations.get_many(trace_id=trace_id, fields="core,basic", limit=1000, request_options={"timeout_in_seconds": 30}).data
         root = next((o for o in observations if o.name == "match-trials"), None)
         if root and root.end_time and len(observations) == seen:
             break
@@ -482,7 +488,8 @@ async def profile(description: Description):
     """Extract a profile for the user to confirm or edit. Nothing is searched until /run."""
     model, mode = pick(description.model, description.mode)
     try:
-        result = await Runner.run(tuned(profiler, model, mode), description.text)
+        with propagate_attributes(trace_name="extract-profile", tags=[model, description.mode]):
+            result = await Runner.run(tuned(profiler, model, mode), description.text)
     except InputGuardrailTripwireTriggered:
         raise HTTPException(422, PHI_REFUSAL)
     if result.final_output.asks_for_advice:
@@ -502,6 +509,7 @@ class Ask(BaseModel):
     trials: list[RankedTrial] = Field(max_length=MAX_TRIALS)
     model: str = DEFAULT_MODEL
     mode: str = "balanced"
+    session_id: str | None = Field(None, max_length=36)  # the match's run id: Langfuse files the question under it
 
 
 @app.post("/ask")
@@ -512,7 +520,9 @@ async def ask(request: Ask):
     model, mode = pick(request.model, request.mode)
     verdicts = render([({"nct_id": t.nct_id, "title": t.title}, t.verdicts) for t in request.trials])
     prompt = f"Patient profile: {profile_text(request.profile)}\n\nRanked trials:\n{verdicts}\n\nQuestion: {request.question}"
-    return {"answer": (await Runner.run(tuned(explainer, model, mode), prompt)).final_output}
+    with propagate_attributes(trace_name="answer-question", session_id=request.session_id, tags=[model, request.mode]):
+        answer = await Runner.run(tuned(explainer, model, mode), prompt)
+    return {"answer": answer.final_output}
 
 
 @app.get("/run")
@@ -535,7 +545,8 @@ async def run(profile: str, model: str = DEFAULT_MODEL, mode: str = "balanced"):
             with propagate_attributes(session_id=run_id, tags=[model_id, mode]):
                 queue.put_nowait({"type": "done", **await match(patient, stats)})
         except Exception as e:
-            # Auth, quota, a model that won't stop: show it on the page, not as a dropped stream.
+            # Auth, quota, a model that won't stop: log it, and show it on the page, not as a dropped stream.
+            logger.exception("run %s failed", run_id)
             queue.put_nowait({"type": "error", "message": f"{type(e).__name__}: {str(e)[:500]}"})
 
     task = asyncio.create_task(work())

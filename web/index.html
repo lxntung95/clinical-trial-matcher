@@ -136,7 +136,8 @@ function profileCard() {
     el("label", {}, "ECOG (0-4)", el("select", { id: "p-ecog" }, el("option", { value: "", text: "not stated" }), ...[0, 1, 2, 3, 4].map((n) => el("option", { value: n, text: n, selected: n === p.ecog })))),
     input("prior_treatments", "Prior treatments (comma separated)", "text", p.prior_treatments.join(", "), "wide"),
     input("biomarkers", "Biomarkers (comma separated)", "text", p.biomarkers.join(", "), "wide"));
-  const go = el("button", { class: "primary", id: "search-btn", onclick: search, text: "Search trials" });
+  const go = el("button", { class: "primary", id: "search-btn", text: "Search trials" });
+  go.onclick = search; // a property, not a listener, so Stop replaces it instead of also searching again
   return el("div", { class: "card" }, el("div", { class: "who", text: "Profile: confirm or edit before searching" }), form, el("div", { class: "controls" }, go, el("button", { class: "ghost", onclick: newMatch, text: "Start over" })));
 }
 function readProfile() {
@@ -172,7 +173,7 @@ async function ask() {
   $("#extract-btn").disabled = true;
   render();
   try {
-    const res = await fetch("/ask", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question, profile: current.profile, trials: current.result.trials, model: current.model, mode: current.mode }) });
+    const res = await fetch("/ask", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question, profile: current.profile, trials: current.result.trials, model: current.model, mode: current.mode, session_id: current.runId }) });
     const body = await res.json();
     turn.a = res.ok ? body.answer : typeof body.detail === "string" ? body.detail : "The question could not be answered.";
   } catch (e) { turn.a = "Could not reach the server: " + e.message; }
@@ -184,6 +185,8 @@ async function ask() {
 // ---- the search: a stream of events from /run
 function search() {
   current.profile = readProfile();
+  current.error = null;
+  render(); // a retry starts without the last attempt's error card
   const params = new URLSearchParams({ profile: JSON.stringify(current.profile), model: current.model, mode: current.mode });
   const timeline = el("div", { id: "timeline" });
   const button = $("#search-btn");

@@ -349,7 +349,8 @@ def render(ranked: list[tuple[dict, list[Verdict]]]) -> str:
 writer = Agent(
     name="Writer",
     instructions="""\
-You summarize the top-ranked trials of a screening for a clinical research coordinator. For each trial you're given:
+You summarize the top-ranked trials of a screening for a clinical research coordinator. Reply with a JSON object
+{"trials": [...]}, one entry for each trial you're given:
 - nct_id: as given.
 - name: at most 8 words saying what the trial tests, and in whom.
 - idea: one concise sentence on what the trial does.
@@ -446,8 +447,12 @@ async def match(profile: PatientProfile, stats: RunStats) -> dict:
         with stats.step("write"):
             top = ranked[:TOP]
             about = "\n".join(f"{t['nct_id']}: {t['summary']}" for t, _ in top)
-            written = await Runner.run(tuned(writer, stats.model, stats.mode), f"Patient: {profile.model_dump_json()}\n\n{render(top)}\n\nTrial summaries:\n{about}", hooks=stats)
-        summaries = {s.nct_id: s for s in written.final_output.trials}
+            prompt = f"Patient: {profile.model_dump_json()}\n\n{render(top)}\n\nTrial summaries:\n{about}"
+            for _ in range(2):  # gpt-oss now and then returns no entries or blank ids: ask once more
+                written = await Runner.run(tuned(writer, stats.model, stats.mode), prompt, hooks=stats)
+                summaries = {s.nct_id: s for s in written.final_output.trials}
+                if all(t["nct_id"] in summaries for t, _ in top):
+                    break
         report = report_markdown(ranked, summaries)
         names = {t["nct_id"]: summaries[t["nct_id"]].name if t["nct_id"] in summaries else t["title"] for t, _ in top}
         span.update(output=report)

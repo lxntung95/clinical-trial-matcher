@@ -170,6 +170,7 @@ def test_profile_returns_a_profile_and_refuses_phi_before_the_model(model):
 def test_run_streams_ranked_trials(model):
     events = run_events()
     assert [events[0]["type"], events[1]["type"], events[-1]["type"]] == ["start", "activity", "done"]
+    assert sum("You summarize" in c["messages"][0]["content"] for c in model) == 2  # the canned Writer skips two trials: one retry
     trials = events[-1]["trials"]
     assert [(t["nct_id"], t.get("name"), t["verdicts"][0]["short"]) for t in trials] == [
         ("NCT00000001", "Drug in lung cancer", "Age ≥ 18"),

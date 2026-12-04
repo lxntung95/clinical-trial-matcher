@@ -1,12 +1,16 @@
 """Offline tests for the deterministic parts: no model and no network."""
 
+import asyncio
 import json
 import random
 import re
 from pathlib import Path
 
+import httpx
 import pytest
+from agents import Agent, Runner
 from fastapi import HTTPException
+from openai import AsyncOpenAI
 
 import app
 import clinicaltrials
@@ -59,8 +63,10 @@ def test_profile_text_marks_what_the_profile_does_not_say():
     assert json.loads(app.profile_text(profile.model_copy(update={"ecog": 0})))["ecog"] == 0  # a stated zero is not silence
 
 
-def test_squash_ignores_whitespace_only():
+def test_squash_ignores_whitespace_and_hyphen_glyphs_only():
     assert app._squash("a\n  b\t c") == "a b c"
+    assert app._squash("PD\u2011L1 non\u2010small") == "PD-L1 non-small"
+    assert app._squash("18\u201365 years") != "18-65 years"  # a dash is punctuation the trial chose
 
 
 @pytest.mark.parametrize("text", ["SSN 123-45-6789", "call 212-555-0143", "a@b.com", "MRN 123", "born 04/12/1961"])
@@ -81,6 +87,15 @@ def test_pick_validates_model_and_mode():
 
 
 # --- the evals: scoring and gold labels ---
+
+
+def test_reasoning_tokens_count_as_output():
+    usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 22, "completion_tokens_details": {"reasoning_tokens": 7}}  # as Vertex sends it
+    choice = {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}
+    reply = httpx.Response(200, json={"id": "x", "object": "chat.completion", "created": 0, "model": "m", "choices": [choice], "usage": usage})
+    fake = AsyncOpenAI(api_key="x", base_url="http://fake/v1", http_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda request: reply)))
+    result = asyncio.run(Runner.run(Agent(name="a", model=app.VertexModel(model="m", openai_client=fake)), "hi"))
+    assert result.context_wrapper.usage.output_tokens == 12
 
 
 def test_wilson_interval():

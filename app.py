@@ -76,6 +76,17 @@ def client() -> AsyncOpenAI:
     return AsyncOpenAI(base_url=f"https://aiplatform.googleapis.com/v1/projects/{project}/locations/global/endpoints/openapi", api_key=token, timeout=90, max_retries=2)
 
 
+class VertexModel(OpenAIChatCompletionsModel):
+    """Vertex leaves reasoning tokens out of completion_tokens; OpenAI counts them in, and so do the SDK and Langfuse's pricing."""
+
+    async def _fetch_response(self, *args, **kwargs):  # the SDK reads usage, for the trace too, right after this
+        response = await super()._fetch_response(*args, **kwargs)
+        details = response.usage.completion_tokens_details
+        if details and details.reasoning_tokens:
+            response.usage.completion_tokens += details.reasoning_tokens
+        return response
+
+
 @dataclass(frozen=True)
 class Mode:
     label: str
@@ -92,7 +103,7 @@ MODES = {
 
 def tuned(agent: Agent, model: str, mode: Mode, **changes) -> Agent:
     return agent.clone(
-        model=OpenAIChatCompletionsModel(model=model, openai_client=client()),
+        model=VertexModel(model=model, openai_client=client()),
         model_settings=ModelSettings(reasoning=mode.reasoning),
         **changes,
     )
@@ -191,15 +202,14 @@ class RunStats(PanelHooks):
 
     async def on_llm_end(self, context, agent, response):
         start, usage = self.started.pop(agent.name), response.usage
-        output = usage.output_tokens + usage.output_tokens_details.reasoning_tokens  # Vertex reports reasoning apart from the answer
         price_in, price_out = PRICE[self.model]
         self.calls.append(
             {
                 "agent": agent.name,
                 "seconds": time.perf_counter() - start,
                 "input_tokens": usage.input_tokens,
-                "output_tokens": output,
-                "usd": usage.input_tokens * price_in + output * price_out,
+                "output_tokens": usage.output_tokens,
+                "usd": usage.input_tokens * price_in + usage.output_tokens * price_out,
             }
         )
         await super().on_llm_end(context, agent, response)
@@ -259,7 +269,8 @@ every verdict is supported by the profile. Reject, with feedback naming the crit
 
 
 def _squash(text: str) -> str:
-    return " ".join(text.split())
+    """Text as the quote check compares it. gpt-oss retypes "-" as a Unicode hyphen, which is not a misquote."""
+    return " ".join(text.replace("\u2010", "-").replace("\u2011", "-").split())
 
 
 def profile_text(profile: PatientProfile) -> str:

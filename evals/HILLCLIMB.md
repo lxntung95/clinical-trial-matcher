@@ -18,7 +18,7 @@ The loop that improves the Checker and Critic, in the style of the FOMC project:
 
 ## Versions (suite 2, Gemini 3.5 Flash)
 
-Dev, balanced unless stated; confident-wrong in brackets.
+Dev, balanced unless stated; confident-wrong in brackets. All saved runs were measured through LiteLLM, before the app called Vertex AI's OpenAI-compatible endpoint directly; only their model id was renamed.
 
 | Version | The one change | Kept? | Why |
 |---|---|---|---|

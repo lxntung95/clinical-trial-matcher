@@ -46,7 +46,7 @@ uv run python app.py                    # http://127.0.0.1:8000
 uv run pytest                           # offline unit tests
 ```
 
-**Evals** (about $1 to $5 per configuration on course credits; no traces are sent):
+**Evals** (about $1 to $5 per configuration; no traces are sent):
 
 ```bash
 uv run python -m evals.make_cases       # regenerate evals/cases.jsonl (deterministic)
@@ -54,7 +54,7 @@ uv run python -m evals.run_evals --model google/gemini-3.5-flash --mode balanced
 # --mode fast | balanced | thinking, --split dev | heldout, --k 3
 ```
 
-**Langfuse tracing** (free cloud tier): create a project, then put `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` in a git-ignored `.env` and start with `uv run --env-file .env python app.py`. A trace is `match-trials` with `search`, `check` (every Checker and Critic) and `write` under it, plus an `rss_mb` score for process memory. After each run the server reads that trace back (`GET /trace/<id>`) and the Run tab draws it. On Cloud Run, keep the keys in Secret Manager and expose them as environment variables.
+**Langfuse tracing** (free cloud tier): create a project, then put `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` in a git-ignored `.env` and start with `uv run --env-file .env python app.py`. A trace is `match-trials` with `search`, `check` (every Checker and Critic) and `write` under it, plus an `rss_mb` score for process memory. After each run the server reads that trace back (`GET /trace/<id>`) and the Run tab draws it. The other model calls are traced as `extract-profile` and `answer-question` (a follow-up shares its match's session). Traces are tagged with model and mode, and on Cloud Run with the revision as release; a failed run is also logged with its traceback. On Cloud Run, keep the keys in Secret Manager and expose them as environment variables.
 
 ## Limits
 

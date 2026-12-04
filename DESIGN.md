@@ -6,7 +6,7 @@ As a clinical research coordinator screening a **synthetic** patient, I want rec
 
 ## Design
 
-Built on the course's `wikipedia-deep-research` demo; kept the `MAX_TRIALS` = 8 cap, SSE streaming, the context panel, and LiteLLM on Vertex. `wikipedia.py` became `clinicaltrials.py` (public v2 API, no key).
+Built on the course's `wikipedia-deep-research` demo; kept the `MAX_TRIALS` = 8 cap, SSE streaming, the context panel, and Vertex AI, now called directly (LiteLLM took 280 MB of 512). `wikipedia.py` became `clinicaltrials.py` (public v2 API, no key).
 
 ```
 POST /profile -> Profiler (PatientProfile) <- PHI regex guardrail
@@ -41,7 +41,7 @@ No human labels exist, so `evals/make_cases.py` builds 98 cases from criterion t
 
 ## Token cost
 
-Measured, Gemini 3.5 Flash through Vertex pricing (LiteLLM rates), held-out cases:
+Gemini 3.5 Flash at list price, held-out cases, measured before dropping LiteLLM:
 
 | Mode | $ per 100 cases | p50 / p90 s | Tokens in / out per case |
 |---|---|---|---|
@@ -49,7 +49,7 @@ Measured, Gemini 3.5 Flash through Vertex pricing (LiteLLM rates), held-out case
 | Balanced | 3.33 | 13 / 19 | 1,378 / 3,471 |
 | Thinking | 3.37 | 18 / 41 | 1,375 / 3,511 |
 
-A full task (8 real trials, Profiler, Checkers, Critics, Writer) cost **$0.48 and 52 s** in balanced mode (33k in, 47k out). Reasoning tokens dominate: output is about 1.4x input. My first estimate, $0.01 to $0.03, was 15x too low. Evals cost $1 to $5 per configuration, paid from course credits.
+A full task (8 real trials, Profiler, Checkers, Critics, Writer) cost **$0.48 and 52 s** in balanced mode (33k in, 47k out). Reasoning tokens dominate: output is about 1.4x input. My first estimate, $0.01 to $0.03, was 15x too low. Evals cost $1 to $5 per configuration.
 
 ## Metrics
 
@@ -60,7 +60,7 @@ On every run, the Run tab and Langfuse show seconds, tokens and dollars per step
 - **Gold labels are ours; the suite is synthetic.** They come from templates, so they are cleaner than real eligibility text and encode the open-world rule. The profile cannot tell "no prior treatment" from "not described" (both `[]`), so both are *unknown*; splitting them needs a schema change. Scores overstate real accuracy.
 - **Too many unknowns.** About 81% of verdicts on a real NSCLC run are *unknown*: a profile has few fields and trials ask for labs. Most trials show "no failed criterion", and ranking barely separates them. The fix is a richer profile, not a looser Checker.
 - **Messy text.** CT.gov markdown backslashes broke the verbatim quote check; unescaping once at the source removed those failures.
-- **Critic and reasoning.** Neither measurably helps here, and they double cost and latency. The suite cannot show gains on messy real text, so they stay as options.
+- **Critic and reasoning.** Neither measurably helps here, and they roughly triple cost and double latency. The suite cannot show gains on messy real text, so they stay as options.
 - **Preview models.** Gemini 3.1 Pro is a preview, and only Flash is evaluated.
 - **Search recall.** `query.cond` alone can miss or mis-return trials.
 - **The PHI regex** misses names and addresses; synthetic-only is a policy, not a guarantee.

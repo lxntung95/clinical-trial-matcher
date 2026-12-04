@@ -278,7 +278,7 @@ function trialCard(trial, index) {
     return el("div", { class: "verdict " + cls, title: `"${v.quote}"\n${v.kind}: ${v.reason}` }, el("span", { text: v.short }), el("small", { text: label }));
   });
   return el("div", { class: "trial", id: "trial-" + trial.nct_id },
-    el("h3", {}, `${index + 1}. `, trialLink(trial), el("span", { class: "status " + (trial.excluded ? "out" : "ok"), text: trial.excluded ? "excluded" : "no failed criterion" })),
+    el("h3", {}, `${index + 1}. `, trialLink(trial), el("span", { class: "status " + (trial.excluded ? "out" : "ok"), text: !trial.verdicts.length ? "not checked" : trial.excluded ? "excluded" : "no failed criterion" })),
     el("div", { text: trial.name, title: trial.title }),
     el("div", { class: "bar" }, segment("met", ok), segment("unknown", trial.unknown), segment("failed", trial.failed)),
     el("details", {}, el("summary", { text: `${ok} satisfied · ${trial.unknown} to verify · ${trial.failed} failed` }), ...rows));
@@ -287,7 +287,7 @@ const trialLink = (trial) => el("a", { href: trial.url, target: "_blank", rel: "
 function trialList(trials) {
   const top = trials.filter((t) => t.name), rest = trials.filter((t) => !t.name);
   const line = (t, i) => el("div", { class: "other" }, el("div", { title: t.title }, `${top.length + i + 1}. `, trialLink(t), " " + t.title),
-    el("small", { text: t.excluded ? "Fails: " + t.verdicts.find((v) => v.failed).short : `${t.unknown} to verify` }));
+    el("small", { text: !t.verdicts.length ? "Could not be checked" : t.excluded ? "Fails: " + t.verdicts.find((v) => v.failed).short : `${t.unknown} to verify` }));
   return [...top.map(trialCard), ...(rest.length ? [el("h4", { text: "Checked, not in the top 3" }), ...rest.map(line)] : [])];
 }
 
@@ -328,7 +328,7 @@ function renderSidebar() {
   $("#runlist").replaceChildren(...store.runs.map((run) => {
     const p = run.profile;
     return el("div", { class: "run-item" + (run.id === current.id ? " active" : "") },
-      el("button", { class: "open", onclick: () => { if (!source) { current = run; render(); } } },
+      el("button", { class: "open", onclick: () => { if (source) return; current = run; render(); if (run.result.trace_id && !run.result.trace?.rows) readTrace(run); } }, // a reload can cut the first read short
         el("b", { text: `${p.age}${p.sex[0].toUpperCase()} · ${p.condition}` }), el("span", { text: `${new Date(run.created).toLocaleDateString()} · ${run.mode} · ${options.models[run.model] ?? run.model}` })),
       el("button", { class: "del", "aria-label": "Delete this match", onclick: () => { store.runs = store.runs.filter((x) => x.id !== run.id); save(); if (run.id === current.id) current = fresh(); render(); }, text: "✕" }));
   }));

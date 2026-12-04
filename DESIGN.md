@@ -22,7 +22,7 @@ GET /run?profile&model&mode (SSE)
 - **Checker**, one per trial in parallel, returns met / not_met / unknown with the criterion quote and a reason. Its prompt says the profile lists only what was described, so an unlisted treatment is *unknown*.
 - **Quote check** is code: a quote must be a verbatim substring of the trial text, or the verdict is dropped. **Critic** (LLM) then audits the verdicts, with at most one revision.
 - **Ranking** is code: a failed inclusion or an applying exclusion drops the trial; the rest sort by fewest unknowns. The **Writer** summarizes only the top 3; code builds the report.
-- **Model and mode** are chosen by the user. One model runs every agent of a run: Gemini 3.5 Flash, 3.1 Pro, or OpenAI gpt-oss-120b (only Flash is evaluated). Modes: *fast* (low reasoning, no LLM Critic), *balanced*, *thinking* (medium reasoning). Claude is not enabled on this Vertex project.
+- **Model and mode** are chosen by the user. One model runs every agent of a run: Gemini 3.5 Flash or OpenAI gpt-oss-120b (only Flash is evaluated). Modes: *fast* (low reasoning, no LLM Critic), *balanced*, *thinking* (medium reasoning). Claude is not enabled on this Vertex project.
 - **Explainer** answers follow-ups from the verdicts, with one tool (a matched trial's record), states its confidence, and refuses treatment advice.
 - **Observability**: Langfuse traces, with spans per step and an `rss_mb` score; the Run tab draws each run's Langfuse trace as waterfalls, beside tokens, dollars and memory.
 - **Deploy**: Cloud Run from GitHub, behind IAP.
@@ -61,6 +61,6 @@ On every run, the Run tab and Langfuse show seconds, tokens and dollars per step
 - **Too many unknowns.** About 81% of verdicts on a real NSCLC run are *unknown*: a profile has few fields and trials ask for labs. Most trials show "no failed criterion", and ranking barely separates them. The fix is a richer profile, not a looser Checker.
 - **Messy text.** CT.gov markdown backslashes broke the verbatim quote check; unescaping once at the source removed those failures.
 - **Critic and reasoning.** Neither measurably helps here, and they roughly triple cost and double latency. The suite cannot show gains on messy real text, so they stay as options.
-- **Preview models.** Gemini 3.1 Pro is a preview, and only Flash is evaluated.
+- **One evaluated model.** Only Flash is evaluated; gpt-oss is checked to run, not scored.
 - **Search recall.** `query.cond` alone can miss or mis-return trials.
 - **The PHI regex** misses names and addresses; synthetic-only is a policy, not a guarantee.

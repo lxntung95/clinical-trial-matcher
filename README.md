@@ -18,7 +18,7 @@ POST /ask       Explainer, with one tool: look up a matched trial's record
 
 The page shows the report beside three tabs: **Trials** (the top 3 with each criterion in a few words and its verbatim quote on hover; the other trials one line each), **Run** (seconds, tokens, dollars and memory of the turn; its waterfalls are read back from the run's own Langfuse trace), and **Sources** (the search and each trial record), plus an **Agents** link to a full-width page: a flow diagram, then each agent's context, one column per agent. Follow-up answers carry a confidence label and what they were based on. Saved matches live in your browser only.
 
-You choose the **model** (Gemini 3.5 Flash, Gemini 3.1 Pro, OpenAI gpt-oss-120b, all through Vertex AI; only Flash is evaluated) and the **mode**: *Fast* (low reasoning, quote check but no LLM Critic), *Balanced* (default), *Thinking* (medium reasoning). Claude models are not enabled on this project's Vertex AI.
+You choose the **model** (Gemini 3.5 Flash or OpenAI gpt-oss-120b, both through Vertex AI; only Flash is evaluated) and the **mode**: *Fast* (low reasoning, quote check but no LLM Critic), *Balanced* (default), *Thinking* (medium reasoning). Claude models are not enabled on this project's Vertex AI.
 
 ## Three tasks for the grader
 

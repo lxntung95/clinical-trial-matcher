@@ -56,6 +56,11 @@ def test_rank_key_failed_first_then_fewest_unknowns():
     assert not app._fails(verdict("exclusion", "not_met"))
 
 
+def test_an_unchecked_trial_never_outranks_a_checked_one_that_fits():
+    unsure, failed = [verdict("inclusion", "unknown")] * 9, [verdict("inclusion", "not_met")]
+    assert sorted([failed, [], unsure], key=app.rank_key) == [unsure, [], failed]
+
+
 def test_profile_text_marks_what_the_profile_does_not_say():
     profile = app.PatientProfile(age=58, sex="female", condition="lung cancer", stage="IV", prior_treatments=[], ecog=None, biomarkers=["EGFR"])
     said = json.loads(app.profile_text(profile))
@@ -197,6 +202,26 @@ def test_ask_answers_and_refuses_phi(model):
     assert web.post("/ask", json={**request, "question": "Call 212-555-0143"}).status_code == 422
     assert web.post("/ask", json={**request, "trials": [{**request["trials"][0], "nct_id": "../x"}]}).status_code == 422
     assert len(model) == 1
+
+
+def test_a_model_failure_on_a_question_says_so(model):
+    request = {"question": "boom?", "profile": PATIENT, "trials": [{**TRIAL, "verdicts": [VERDICT]}]}
+    response = web.post("/ask", json=request)
+    assert response.status_code == 503 and "model service failed" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("failures, status", [(1, 200), (2, 503)])
+def test_a_reply_that_does_not_parse_is_asked_once_more(model, monkeypatch, failures, status):
+    run, calls = app.Runner.run, []
+
+    async def flaky(*args, **kwargs):
+        calls.append(args)
+        if len(calls) <= failures:
+            raise app.ModelBehaviorError("Invalid JSON")
+        return await run(*args, **kwargs)
+
+    monkeypatch.setattr(app.Runner, "run", flaky)
+    assert web.post("/profile", json={"text": "58 year old woman with lung cancer"}).status_code == status and len(calls) == 2
 
 
 def test_ask_reports_real_lookups_and_refuses_other_trials(model):

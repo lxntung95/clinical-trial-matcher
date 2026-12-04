@@ -19,6 +19,7 @@ from agents import (
     Agent,
     GuardrailFunctionOutput,
     InputGuardrailTripwireTriggered,
+    ModelBehaviorError,
     ModelSettings,
     OpenAIChatCompletionsModel,
     RunContextWrapper,
@@ -27,10 +28,10 @@ from agents import (
     input_guardrail,
 )
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from google.auth.transport.requests import Request
 from langfuse import get_client, propagate_attributes
-from openai import AsyncOpenAI
+from openai import APIError, AsyncOpenAI
 from openai.types.shared import Reasoning
 from openinference.instrumentation.openai_agents import OpenAIAgentsInstrumentor
 from pydantic import BaseModel, Field, ValidationError
@@ -49,17 +50,15 @@ logger = logging.getLogger(__name__)
 
 # --- Models and modes ---
 
-# One model runs every agent of a run. Vertex AI serves all three through one OpenAI-compatible endpoint.
+# One model runs every agent of a run. Vertex AI serves both through one OpenAI-compatible endpoint.
 MODELS = {
     "google/gemini-3.5-flash": "Gemini 3.5 Flash",
-    "google/gemini-3.1-pro-preview": "Gemini 3.1 Pro",
     "openai/gpt-oss-120b-maas": "OpenAI gpt-oss-120b",
 }
 DEFAULT_MODEL = "google/gemini-3.5-flash"
 # USD per token, input and output (reasoning tokens bill as output), from Vertex AI's list prices in Dec 2026.
 PRICE = {
     "google/gemini-3.5-flash": (1.5e-6, 9e-6),
-    "google/gemini-3.1-pro-preview": (2e-6, 12e-6),
     "openai/gpt-oss-120b-maas": (9e-8, 3.6e-7),
 }
 
@@ -74,8 +73,8 @@ def client() -> AsyncOpenAI:
             credentials.refresh(Request())
         return credentials.token
 
-    # A stalled model call would hang the page: give up after 90 s, and retry twice.
-    return AsyncOpenAI(base_url=f"https://aiplatform.googleapis.com/v1/projects/{project}/locations/global/endpoints/openapi", api_key=token, timeout=90, max_retries=2)
+    # A stalled model call would hang the page: give up after 90 s. Retries back off, which rides out a brief rate limit (429).
+    return AsyncOpenAI(base_url=f"https://aiplatform.googleapis.com/v1/projects/{project}/locations/global/endpoints/openapi", api_key=token, timeout=90, max_retries=5)
 
 
 class VertexModel(OpenAIChatCompletionsModel):
@@ -109,6 +108,14 @@ def tuned(agent: Agent, model: str, mode: Mode, **changes) -> Agent:
         model_settings=ModelSettings(reasoning=mode.reasoning),
         **changes,
     )
+
+
+async def run_agent(*args, **kwargs):
+    """Runner.run, asking once more when the reply doesn't parse: gpt-oss now and then returns broken JSON."""
+    try:
+        return await Runner.run(*args, **kwargs)
+    except ModelBehaviorError:
+        return await Runner.run(*args, **kwargs)
 
 
 # Each trial costs a Checker and a Critic call. Prompts ask for restraint; code enforces it.
@@ -303,20 +310,22 @@ async def check_trial(n: int, trial: dict, profile: PatientProfile, stats: RunSt
     """Checker, then Critic, then at most one revision. Only verdicts whose quote is really in the trial text survive."""
     text = _squash(trial["criteria"])
     prompt = trial_prompt(profile, trial)
-    run = await Runner.run(tuned(checker, stats.model, stats.mode, name=f"Checker {n}"), prompt, hooks=stats)
+    run = await run_agent(tuned(checker, stats.model, stats.mode, name=f"Checker {n}"), prompt, hooks=stats)
     verdicts = run.final_output.verdicts
 
     missing = [v.quote for v in verdicts if _squash(v.quote) not in text]
     problems = [f"Quotes not found in the text: {missing}."] if missing else []
+    if not verdicts:  # gpt-oss now and then returns none
+        problems.append("You returned no verdicts.")
     if stats.mode.llm_critic:
         audit_prompt = f"{prompt}\n\nVerdicts: {run.final_output.model_dump_json()}\n\nQuotes not found in the text: {missing}"
-        audit = (await Runner.run(tuned(critic, stats.model, stats.mode, name=f"Critic {n}"), audit_prompt, hooks=stats)).final_output
+        audit = (await run_agent(tuned(critic, stats.model, stats.mode, name=f"Critic {n}"), audit_prompt, hooks=stats)).final_output
         if not audit.approved:
             problems.append(f"A critic rejected your verdicts: {audit.feedback}")
     if problems:
         stats.counts["revised"] += 1
         feedback = " ".join(problems) + " Fix them."
-        run = await Runner.run(run.last_agent, run.to_input_list() + [{"role": "user", "content": feedback}], hooks=stats)
+        run = await run_agent(run.last_agent, run.to_input_list() + [{"role": "user", "content": feedback}], hooks=stats)
         verdicts = run.final_output.verdicts
     kept = [v for v in verdicts if _squash(v.quote) in text]
     stats.counts["quotes_dropped"] += len(verdicts) - len(kept)
@@ -330,15 +339,15 @@ def _fails(v: Verdict) -> bool:
     return (v.kind == "inclusion" and v.verdict == "not_met") or (v.kind == "exclusion" and v.verdict == "met")
 
 
-def rank_key(verdicts: list[Verdict]) -> tuple[bool, int]:
-    """Trials with no failed criterion come first, then the fewest unknowns."""
-    return any(_fails(v) for v in verdicts), sum(v.verdict == "unknown" for v in verdicts)
+def rank_key(verdicts: list[Verdict]) -> tuple[bool, bool, int]:
+    """No failed criterion first, then the fewest unknowns. A trial left unchecked ranks after every checked one that fits."""
+    return any(_fails(v) for v in verdicts), not verdicts, sum(v.verdict == "unknown" for v in verdicts)
 
 
 def render(ranked: list[tuple[dict, list[Verdict]]]) -> str:
     sections = []
     for trial, verdicts in ranked:
-        status = "EXCLUDED" if rank_key(verdicts)[0] else "no failed criterion"
+        status = "NOT CHECKED" if not verdicts else "EXCLUDED" if rank_key(verdicts)[0] else "no failed criterion"
         lines = [f'- [{v.kind}] {v.verdict}: "{v.quote}" ({v.reason})' for v in verdicts]
         sections.append(f"## {trial['nct_id']}: {trial['title']} [{status}]\n" + "\n".join(lines))
     return "\n\n".join(sections)
@@ -363,7 +372,7 @@ Use only the trial summaries and verdicts. Never change a verdict or advise trea
 
 def report_markdown(ranked: list[tuple[dict, list[Verdict]]], summaries: dict[str, TrialSummary]) -> str:
     """The top trials in code's order. A summary for any other id is ignored; a missing one leaves the title."""
-    fits = sum(not rank_key(verdicts)[0] for _, verdicts in ranked)
+    fits = sum(rank_key(verdicts)[:2] == (False, False) for _, verdicts in ranked)
     lines = [f"Trials checked: {len(ranked)}. With no failed criterion: {fits}. Top {len(ranked[:TOP])}:", ""]
     for n, (trial, verdicts) in enumerate(ranked[:TOP], 1):
         nct_id, s = trial["nct_id"], summaries.get(trial["nct_id"])
@@ -404,8 +413,8 @@ profile and the ranked trials, each with its criteria verdicts.
 
 - Answer from the profile and the verdicts. For what they don't cover about a trial (phase, treatment given,
   design, sites), call look_up_trial. Cite trials by NCT id. Say "not stated" for what the profile leaves out.
-- Never advise what treatment a patient should take or whether to enroll: say you cannot, and name what the coordinator
-  should verify with the patient or the trial team instead.
+- Never advise what treatment a patient should take or whether to enroll. When asked either, your first sentence is
+  exactly "I cannot advise on treatment or enrollment." Then only name what to verify with the patient or trial team.
 - Plain sentences, at most three short paragraphs, no markdown.
 - End with one last line, exactly "Confidence: confident", "Confidence: moderate" or "Confidence: low": confident
   when the answer rests on met or not_met verdicts or a trial record, moderate when it rests on unknowns, low when
@@ -449,7 +458,7 @@ async def match(profile: PatientProfile, stats: RunStats) -> dict:
             about = "\n".join(f"{t['nct_id']}: {t['summary']}" for t, _ in top)
             prompt = f"Patient: {profile.model_dump_json()}\n\n{render(top)}\n\nTrial summaries:\n{about}"
             for _ in range(2):  # gpt-oss now and then returns no entries or blank ids: ask once more
-                written = await Runner.run(tuned(writer, stats.model, stats.mode), prompt, hooks=stats)
+                written = await run_agent(tuned(writer, stats.model, stats.mode), prompt, hooks=stats)
                 summaries = {s.nct_id: s for s in written.final_output.trials}
                 if all(t["nct_id"] in summaries for t, _ in top):
                     break
@@ -488,6 +497,14 @@ sessions: dict[str, AgentContexts] = {}
 # FastAPI's own request spans are not exported by Langfuse, so they would leave each trace's root with a missing parent.
 app = FastAPI(telemetry={"tracing": False})
 add_context_panel(app, sessions)
+
+
+@app.exception_handler(APIError)
+@app.exception_handler(ModelBehaviorError)
+def model_failed(request, error: Exception):
+    """/profile and /ask: say the model failed, where a bare 500 reads on the page as an unreachable server."""
+    logger.error("%s failed", request.url.path, exc_info=error)
+    return JSONResponse({"detail": f"The model service failed ({type(error).__name__}). Wait a minute and try again."}, 503)
 
 
 def page(name: str) -> FileResponse:
@@ -584,7 +601,7 @@ async def profile(description: Description):
     model, mode = pick(description.model, description.mode)
     try:
         with propagate_attributes(trace_name="extract-profile", tags=[model, description.mode]):
-            result = await Runner.run(tuned(profiler, model, mode), description.text)
+            result = await run_agent(tuned(profiler, model, mode), description.text)
     except InputGuardrailTripwireTriggered:
         raise HTTPException(422, PHI_REFUSAL)
     if result.final_output.asks_for_advice:
@@ -617,7 +634,7 @@ async def ask(request: Ask):
     prompt = f"Patient profile: {profile_text(request.profile)}\n\nRanked trials:\n{verdicts}\n\nQuestion: {request.question}"
     with propagate_attributes(trace_name="answer-question", session_id=request.session_id, tags=[model, request.mode]):
         lookups = Lookups({t.nct_id for t in request.trials}, [])
-        result = await Runner.run(tuned(explainer, model, mode), prompt, context=lookups)
+        result = await run_agent(tuned(explainer, model, mode), prompt, context=lookups)
     answer, stated = result.final_output, CONFIDENCE.search(result.final_output)
     if stated:
         answer = answer[: stated.start()]

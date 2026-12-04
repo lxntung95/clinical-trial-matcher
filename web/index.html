@@ -12,6 +12,7 @@
 <div id="app">
   <header>
     <h1>Clinical Trial Matcher</h1>
+    <span class="muted">Which recruiting clinical trials could a prospective patient join?</span>
     <span class="chip">Synthetic patients only · ClinicalTrials.gov, recruiting</span>
     <span class="spacer"></span>
     <a href="/evaluation">Evaluation</a>
@@ -71,9 +72,9 @@ const fmt = (n, digits = 1) => Number(n).toFixed(digits);
 const usd = (n) => "$" + (n < 0.1 ? n.toFixed(4) : n.toFixed(2));
 
 const STARTERS = [
-  ["NSCLC, EGFR", "A 58 year old woman with stage IV non-small cell lung cancer, EGFR exon 19 deletion, ECOG 1, previously treated with carboplatin and pembrolizumab."],
-  ["Prostate cancer", "A 67 year old man with metastatic castration-resistant prostate cancer, ECOG 1, previously treated with abiraterone and docetaxel."],
-  ["Breast cancer", "A 44 year old woman with stage II triple-negative breast cancer, ECOG 0, no prior treatment."],
+  ["58-year-old woman · stage IV NSCLC, EGFR+", "A 58 year old woman with stage IV non-small cell lung cancer, EGFR exon 19 deletion, ECOG 1, previously treated with carboplatin and pembrolizumab."],
+  ["67-year-old man · metastatic prostate cancer", "A 67 year old man with metastatic castration-resistant prostate cancer, ECOG 1, previously treated with abiraterone and docetaxel."],
+  ["44-year-old woman · stage II triple-negative breast cancer", "A 44 year old woman with stage II triple-negative breast cancer, ECOG 0, no prior treatment."],
 ];
 const QUESTIONS = [
   "Which trial is the closest fit, and why?",
@@ -97,7 +98,8 @@ let options = null; // from /models
 let current = null;
 let source = null; // the open /run stream
 const describe = $("#input").placeholder;
-const exchange = ({ q, a }) => [el("div", { class: "bubble-user", text: q }), a === null ? el("div", { class: "dots", "aria-label": "Working" }, el("i"), el("i"), el("i")) : el("div", { class: "card", style: "white-space: pre-wrap", text: a })];
+const dots = () => el("div", { class: "dots", "aria-label": "Working" }, el("i"), el("i"), el("i"));
+const exchange = ({ q, a }) => [el("div", { class: "bubble-user", text: q }), a === null ? dots() : el("div", { class: "card", style: "white-space: pre-wrap", text: a })];
 const fresh = () => ({ id: crypto.randomUUID(), created: Date.now(), text: "", profile: null, model: store.prefs.model || options.default_model, mode: store.prefs.mode || "balanced", result: null, error: null, runId: null });
 
 function render() {
@@ -107,12 +109,13 @@ function render() {
   else {
     thread.append(el("div", { class: "bubble-user", text: current.text }));
     if (current.error) thread.append(el("div", { class: "card error", role: "alert", text: current.error }));
+    else if (!current.profile) thread.append(el("div", { class: "card" }, dots(), el("div", { class: "muted", text: "Profiler: reading the description into a profile" })));
     if (current.profile && !current.result) thread.append(profileCard());
-    if (current.result) thread.append(reportCard(), ...(current.chat ?? []).flatMap(exchange), el("div", { class: "chips" }, ...chips(QUESTIONS.map((q) => [q, q]))));
+    if (current.result) thread.append(reportCard(), ...(current.chat ?? []).flatMap(exchange), el("div", {}, el("div", { class: "who", text: "Ask about this match" }), el("div", { class: "chips" }, ...chips(QUESTIONS.map((q) => [q, q])))));
   }
   renderSidebar();
   renderEvidence();
-  $("#input").placeholder = current.result ? "Ask about these results" : describe;
+  $("#input").placeholder = current.result ? "Ask about this match" : describe;
   $("#extract-btn").textContent = current.result ? "Ask" : "Extract profile";
   $("#scroll").scrollTop = $("#scroll").scrollHeight;
 }
@@ -120,8 +123,7 @@ function render() {
 const chips = (list) => list.map(([label, text]) => el("button", { class: "chipbtn", title: text, onclick: () => { $("#input").value = text; $("#input").focus(); }, text: label }));
 function welcome() {
   return el("div", { class: "card" },
-    el("h2", { text: "Which recruiting trials could this patient join?" }),
-    el("ol", {}, ...["Describe a synthetic patient, age, sex and condition first, or click one below.", "Confirm the extracted profile, then search.", "Read the report, then ask questions about the results."].map((text) => el("li", { text }))),
+    el("p", { text: "Describe a synthetic patient (age, sex, condition), or pick an example, then press Extract profile." }),
     el("div", { class: "chips" }, ...chips(STARTERS)));
 }
 
@@ -150,16 +152,17 @@ async function extract() {
   if (source) return;
   const text = $("#input").value.trim();
   if (!text) return;
-  current = { ...fresh(), text, model: $("#model").value, mode: $("#modes .on")?.dataset.mode ?? "balanced" };
+  // `current` may move to another match during the call, so the answer goes to the one that asked
+  const match = (current = { ...fresh(), text, model: $("#model").value, mode: $("#modes .on")?.dataset.mode ?? "balanced" });
   $("#input").value = "";
   $("#extract-btn").disabled = true;
   render();
   try {
-    const res = await fetch("/profile", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text, model: current.model, mode: current.mode }) });
+    const res = await fetch("/profile", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text, model: match.model, mode: match.mode }) });
     const body = await res.json();
-    if (res.ok) current.profile = body;
-    else current.error = typeof body.detail === "string" ? body.detail : "The profile could not be read. Describe the patient's age, sex and condition.";
-  } catch (e) { current.error = "Could not reach the server: " + e.message; }
+    if (res.ok) match.profile = body;
+    else match.error = typeof body.detail === "string" ? body.detail : "The profile could not be read. Describe the patient's age, sex and condition.";
+  } catch (e) { match.error = "Could not reach the server: " + e.message; }
   $("#extract-btn").disabled = false;
   render();
 }
@@ -191,7 +194,8 @@ function search() {
   const timeline = el("div", { id: "timeline" });
   const button = $("#search-btn");
   button.textContent = "Stop"; button.classList.add("stop"); button.onclick = () => finish("Stopped.");
-  button.before(el("div", { class: "dots", "aria-label": "Working" }, el("i"), el("i"), el("i")), timeline);
+  button.before(dots());
+  button.parentElement.after(timeline); // below the buttons, so Stop stays put as lines arrive
   const began = Date.now();
   let last = "starting";
   source = new EventSource("/run?" + params);

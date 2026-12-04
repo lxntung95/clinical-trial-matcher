@@ -24,9 +24,10 @@ a { color: var(--accent); }
 .mono { font-family: var(--mono); font-size: 12px; }
 
 /* layout: header, then sidebar | thread | evidence */
-#app { display: grid; grid-template-rows: 52px 1fr; height: 100%; }
+#app { display: grid; grid-template-rows: minmax(52px, auto) 1fr; height: 100%; }
 header { display: flex; align-items: center; gap: 12px; padding: 0 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
 header h1 { font-size: 17px; margin: 0; font-weight: 650; white-space: nowrap; }
+#app > header { flex-wrap: wrap; padding-block: 6px; } /* the purpose line wraps on a narrow screen instead of clipping */
 .chip { font-size: 12px; padding: 3px 10px; border-radius: 999px; background: var(--surface-2); color: var(--accent-2); white-space: nowrap; }
 #layout { display: grid; grid-template-columns: 250px minmax(0, 1fr) 440px; min-height: 0; }
 #sidebar, #evidence { background: var(--surface); display: flex; flex-direction: column; min-height: 0; min-width: 0; }
@@ -77,7 +78,7 @@ main { display: grid; grid-template-rows: 1fr auto; min-height: 0; min-width: 0;
 .profile label { display: flex; flex-direction: column; font-size: 12px; color: var(--muted); gap: 2px; }
 .profile .wide { grid-column: 1 / -1; }
 .profile input, .profile select { border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; background: var(--bg); font-size: 14px; color: var(--text); }
-#timeline { font: 12px/1.6 var(--mono); color: var(--muted); max-height: 220px; overflow-y: auto; }
+#timeline { margin-top: 8px; font: 12px/1.6 var(--mono); color: var(--muted); max-height: 220px; overflow-y: auto; }
 .dots i { display: inline-block; width: 6px; height: 6px; margin-right: 4px; border-radius: 50%; background: var(--accent); animation: bounce 1.2s infinite ease-in-out; }
 .dots i:nth-child(2) { animation-delay: .15s; } .dots i:nth-child(3) { animation-delay: .3s; }
 @keyframes bounce { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }

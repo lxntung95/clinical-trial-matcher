@@ -10,6 +10,7 @@ import httpx
 import pytest
 from agents import Agent, Runner
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from openai import AsyncOpenAI
 
 import app
@@ -89,13 +90,83 @@ def test_pick_validates_model_and_mode():
 # --- the evals: scoring and gold labels ---
 
 
-def test_reasoning_tokens_count_as_output():
-    usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 22, "completion_tokens_details": {"reasoning_tokens": 7}}  # as Vertex sends it
-    choice = {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}
-    reply = httpx.Response(200, json={"id": "x", "object": "chat.completion", "created": 0, "model": "m", "choices": [choice], "usage": usage})
-    fake = AsyncOpenAI(api_key="x", base_url="http://fake/v1", http_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda request: reply)))
-    result = asyncio.run(Runner.run(Agent(name="a", model=app.VertexModel(model="m", openai_client=fake)), "hi"))
+def test_reasoning_tokens_count_as_output(model):
+    result = asyncio.run(Runner.run(Agent(name="a", model=app.VertexModel(model="m", openai_client=app.client())), "hi"))
     assert result.context_wrapper.usage.output_tokens == 12
+
+
+# --- the endpoints, with a canned model and a canned search ---
+
+PATIENT = {"age": 58, "sex": "female", "condition": "lung cancer", "stage": "IV", "prior_treatments": [], "ecog": 1, "biomarkers": []}
+TRIAL = {"nct_id": "NCT00000001", "title": "A trial", "criteria": "Inclusion Criteria:\n\n* Age 18 years or older"}
+VERDICT = {"quote": "Age 18 years or older", "kind": "inclusion", "verdict": "met", "reason": "58"}
+web = TestClient(app.app)
+
+
+@pytest.fixture
+def model(monkeypatch):
+    """No network: replies depend on which agent asks, and stage "boom" fails. Returns the requests the model got."""
+    calls = []
+
+    def reply(request):
+        calls.append(json.loads(request.content))
+        system, user = (str(m["content"]) for m in (calls[-1]["messages"][0], calls[-1]["messages"][-1]))
+        if "boom" in user:
+            return httpx.Response(400, json={"error": {"message": "forced failure"}})
+        if "Extract a patient profile" in system:
+            text = json.dumps({"profile": PATIENT, "asks_for_advice": False})
+        elif "You check one patient" in system:
+            text = json.dumps({"verdicts": [VERDICT]})
+        elif "You audit" in system:
+            text = json.dumps({"approved": True, "feedback": ""})
+        else:
+            text = "ok"
+        usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 22, "completion_tokens_details": {"reasoning_tokens": 7}}  # as Vertex sends it
+        choice = {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": text}}
+        return httpx.Response(200, json={"id": "x", "object": "chat.completion", "created": 0, "model": "m", "choices": [choice], "usage": usage})
+
+    async def search(condition, age, sex, limit):
+        return ([] if condition == "none" else [TRIAL]), "https://clinicaltrials.gov/search"
+
+    fake = AsyncOpenAI(api_key="x", base_url="http://fake/v1", max_retries=0, http_client=httpx.AsyncClient(transport=httpx.MockTransport(reply)))
+    monkeypatch.setattr(app, "client", lambda: fake)
+    monkeypatch.setattr(clinicaltrials, "search", search)
+    return calls
+
+
+def run_events(**changes):
+    body = web.get("/run", params={"profile": json.dumps({**PATIENT, **changes})}).text
+    return [json.loads(line.removeprefix("data: ")) for line in body.splitlines() if line]
+
+
+def test_profile_returns_a_profile_and_refuses_phi_before_the_model(model):
+    assert web.post("/profile", json={"text": "SSN 123-45-6789, lung cancer"}).status_code == 422
+    assert model == []
+    assert web.post("/profile", json={"text": "A 58 year old woman with lung cancer"}).json() == PATIENT
+
+
+def test_run_streams_ranked_trials(model):
+    events = run_events()
+    assert [events[0]["type"], events[1]["type"], events[-1]["type"]] == ["start", "activity", "done"]
+    assert [(t["nct_id"], t["excluded"], len(t["verdicts"])) for t in events[-1]["trials"]] == [("NCT00000001", False, 1)]
+
+
+def test_run_with_no_trials_says_so_without_a_model_call(model):
+    assert "No recruiting trials" in run_events(condition="none")[-1]["report"]
+    assert model == []
+
+
+def test_run_failure_reaches_the_page_and_the_log(model, caplog):
+    last = run_events(stage="boom")[-1]
+    assert last["type"] == "error" and "forced failure" in last["message"]
+    assert "failed" in caplog.text and "Traceback" in caplog.text
+
+
+def test_ask_answers_and_refuses_phi(model):
+    request = {"question": "Which is closest?", "profile": PATIENT, "trials": [{**TRIAL, "verdicts": [VERDICT]}], "session_id": "s"}
+    assert web.post("/ask", json=request).json() == {"answer": "ok"}
+    assert web.post("/ask", json={**request, "question": "Call 212-555-0143"}).status_code == 422
+    assert len(model) == 1
 
 
 def test_wilson_interval():

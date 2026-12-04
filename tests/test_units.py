@@ -262,7 +262,7 @@ def test_gold_follows_the_profile_contract():
     assert make_cases.kleene_and("met", "unknown") == "unknown" and make_cases.kleene_and("unknown", "not_met") == "not_met"
 
 
-def test_cases_are_deterministic_and_split_by_wording():
+def test_cases_are_deterministic_and_have_two_wordings():
     first, second = (make_cases.make_match_case(random.Random(1), 1, w=0) for _ in range(2))
     assert first == second
     text0, _ = make_cases.make_criterion(random.Random(2), "ecog", {"ecog": 1}, 0)

@@ -1,9 +1,9 @@
-"""Run the eval suite once and write evals/runs/<model>-<mode>-<version>-<split>.json.
+"""Run the eval suite once and write evals/runs/<model>-<mode>-<version>.json.
 
     uv run python -m evals.run_evals --model google/gemini-3.5-flash --mode balanced --version v0
 
 mode is a mode of the app: fast, balanced or thinking. No Langfuse keys are read here, so nothing is traced.
-Tune on --split dev; judge on --split heldout once, at the end.
+version says how much of the app judges a trial: v0 the model alone, v1 the Checker agent alone, v2 the full pipeline.
 """
 
 import argparse
@@ -15,6 +15,7 @@ import statistics
 import time
 from pathlib import Path
 
+from agents import Agent, Runner
 from fastapi import HTTPException
 
 import app
@@ -83,12 +84,26 @@ def summarize_match(runs: list[dict]) -> dict:
 # --- Running one case ---
 
 
-async def run_match(case: dict, model: str, mode: str) -> dict:
+# v0 gets no instructions and no output type: only this line, which names the three verdicts that are scored.
+V0_ASK = 'Reply with a JSON list holding {"criterion": its exact text, "verdict": "met", "not_met" or "unknown"} for each criterion: is its statement true of this patient?'
+
+
+async def run_match(case: dict, model: str, mode: str, version: str) -> dict:
     stats = app.RunStats(AgentContexts(), lambda event: None, model, app.MODES[mode])
     profile = app.PatientProfile(**case["profile"])
     trial = {"criteria": case["criteria_text"]}
     try:
-        graded = grade(case["criteria"], await app.check_trial(1, trial, profile, stats))
+        if version == "v0":
+            prompt = f"Patient: {profile.model_dump_json()}\n\n{case['criteria_text']}\n\n{V0_ASK}"
+            reply = (await Runner.run(app.tuned(Agent(name="Model"), model, stats.mode), prompt, hooks=stats)).final_output
+            listed = json.loads(re.search(r"\[.*\]", reply, re.DOTALL)[0])
+            verdicts = [app.Verdict(quote=x["criterion"], verdict=x["verdict"], kind="inclusion", short="", reason="") for x in listed]
+        elif version == "v1":
+            checker = app.tuned(app.checker, model, stats.mode)
+            verdicts = (await Runner.run(checker, app.trial_prompt(profile, trial), hooks=stats)).final_output.verdicts
+        else:
+            verdicts = await app.check_trial(1, trial, profile, stats)
+        graded = grade(case["criteria"], verdicts)
     except Exception as e:  # noqa: BLE001  one failed call must not end a long run: it scores as wrong
         graded = grade(case["criteria"], [])
         stats.counts["errors"] += 1
@@ -132,20 +147,22 @@ async def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True, choices=app.MODELS)
     parser.add_argument("--mode", required=True, choices=app.MODES)
-    parser.add_argument("--version", required=True, help="the pipeline version this run measures, as named in HILLCLIMB.md")
-    parser.add_argument("--split", default="dev", choices=["dev", "heldout"])
+    parser.add_argument("--version", required=True, choices=["v0", "v1", "v2"])
     parser.add_argument("--k", type=int, default=3)
-    parser.add_argument("--limit", type=int, help="first N cases of each kind: a smoke test, not a result")
+    parser.add_argument("--limit", type=int, help="first N cases of each kind")
     args = parser.parse_args()
 
-    cases = [c for c in map(json.loads, (HERE / "cases.jsonl").read_text().splitlines()) if c["split"] == args.split]
-    by_kind = {kind: [c for c in cases if c["kind"] == kind][: args.limit] for kind in ("match", "profile", "guard")}
+    cases = [json.loads(line) for line in (HERE / "cases.jsonl").read_text().splitlines()]
+    # profile extraction and the guardrails are the same in every version, so only v2 pays for them
+    kinds = ("match", "profile", "guard") if args.version == "v2" else ("match",)
+    by_kind = {kind: [c for c in cases if c["kind"] == kind][: args.limit] for kind in kinds}
     runner = {"match": run_match, "profile": run_profile, "guard": run_guard}
     gate = asyncio.Semaphore(CONCURRENCY)
 
     async def limited(kind: str, case: dict) -> dict:
         async with gate:
-            return await runner[kind](case, args.model, args.mode)
+            extra = (args.version,) if kind == "match" else ()
+            return await runner[kind](case, args.model, args.mode, *extra)
 
     t0 = time.time()
     results = {
@@ -160,11 +177,11 @@ async def main() -> None:
         summary["guard"] = {"accuracy": rate(sum(r["correct"] for r in guard_runs), len(guard_runs))}
 
     out = {
-        "meta": {"model": args.model, "mode": args.mode, "version": args.version, "split": args.split, "k": args.k, "limit": args.limit, "date": time.strftime("%Y-%m-%d"), "minutes": (time.time() - t0) / 60},
+        "meta": {"model": args.model, "mode": args.mode, "version": args.version, "k": args.k, "limit": args.limit, "date": time.strftime("%Y-%m-%d"), "minutes": (time.time() - t0) / 60},
         "summary": summary,
         "runs": results,
     }
-    path = HERE / "runs" / f"{args.model.split('/')[-1]}-{args.mode}-{args.version}-{args.split}.json"
+    path = HERE / "runs" / f"{args.model.split('/')[-1]}-{args.mode}-{args.version}.json"
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps(out, default=str))
     print(json.dumps(summary, indent=1, default=str)[:3000])

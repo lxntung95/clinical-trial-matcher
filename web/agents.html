@@ -26,6 +26,24 @@ Promise.all([json("/context?session_id=" + run), json("/models")]).then(([{ even
   contextPanel.scrollTo(0, 0); // a finished run reads from the top
 });
 
+// This run's result, as the matcher saved it in this browser. Absent for a link opened elsewhere.
+const saved = JSON.parse(localStorage.getItem("clinical-trial-matcher.v1"))?.runs.find((r) => r.runId === new URLSearchParams(location.search).get("run"));
+
+// What happened in this run, one line per box.
+function happened() {
+  if (!saved) return {};
+  const { profile: p, result: { trials }, chat = [] } = saved;
+  const verdicts = trials.flatMap((t) => t.verdicts), failed = trials.reduce((n, t) => n + t.failed, 0), unknown = trials.reduce((n, t) => n + t.unknown, 0);
+  return {
+    Profiler: `${p.age} · ${p.sex} · ${p.condition}, stage ${p.stage}`,
+    Search: `${trials.length} trials to check`,
+    Checker: `${verdicts.length} verdicts: ${verdicts.length - failed - unknown} satisfied · ${unknown} to verify · ${failed} failed`,
+    Rank: `${trials.filter((t) => t.verdicts.length && !t.excluded).length} with no failed criterion. Top: ${trials.slice(0, 3).map((t) => t.nct_id).join(", ")}`,
+    Writer: trials.filter((t) => t.name).map((t) => t.name).join("; "),
+    Explainer: chat.length ? `Questions answered: ${chat.length}. Record lookups: ${chat.flatMap((t) => t.looked_up ?? []).length}` : "no questions yet",
+  };
+}
+
 function flow(events, roles) {
   const agents = [...new Set(events.map((e) => e.agent))];
   const checkers = agents.filter((a) => a.startsWith("Checker "));
@@ -33,14 +51,16 @@ function flow(events, roles) {
   // a revision is the one thing that gives a Checker a second, different user message
   const revised = checkers.filter((a) => new Set(events.filter((e) => e.agent === a && e.message?.role === "user").map((e) => e.message.content)).size > 1);
   const node = (tag, className, ...kids) => { const n = document.createElement(tag); n.className = className; n.append(...kids); return n; };
-  const box = (name, text, code) => node("div", code ? "code" : "", node("b", "", name), text);
+  const lines = happened();
+  // the role moves to the hover text once there is something to report
+  const box = (name, line, role, code) => Object.assign(node("div", code ? "code" : "", node("b", "", name), line ?? role), { title: role ?? "" });
   const boxes = [
-    box("Profiler", roles.Profiler),
-    box("Search", roles.search, true),
-    box(`Checker ×${checkers.length}` + (critics ? ` ⇄ Critic ×${critics}` : ""), `in parallel, one per trial. Revised: ${revised.length ? revised.join(", ") : "none"}`),
-    box("Rank", roles.rank, true),
-    box("Writer", roles.Writer),
-    box("Explainer", roles.Explainer),
+    box("Profiler", lines.Profiler, roles.Profiler),
+    box("Search", lines.Search, roles.search, true),
+    box(`Checker ×${checkers.length}` + (critics ? ` ⇄ Critic ×${critics}` : ""), [lines.Checker, `Revised: ${revised.length ? revised.join(", ") : "none"}`].filter(Boolean).join(". "), `${roles.Checker}, in parallel`),
+    box("Rank", lines.Rank, roles.rank, true),
+    box("Writer", lines.Writer, roles.Writer),
+    box("Explainer", lines.Explainer, roles.Explainer),
   ];
   const note = events.length ? "No organizer agent: plain code (dashed) searches, fans out and ranks. Below, what each agent saw." : "This run's contexts are no longer kept on the server.";
   return node("div", "flow", ...boxes.flatMap((b, i) => (i ? [node("span", "", "→"), b] : [b])), node("p", "ctx-note", note));

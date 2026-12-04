@@ -30,36 +30,39 @@
   </header>
   <div class="page">
     <div class="card">
-      <h3>What this measures, and what it cannot</h3>
-      <ul>
-        <li><b>Gold labels come from code, not from people or models.</b>
-          <ul>
-            <li>A template writes each criterion and its correct answer, so there is no judge to disagree with.</li>
-            <li>Open-world rule: <b>met</b> or <b>not met</b> only when the profile decides it, <b>unknown</b> when it is silent (an unlisted drug, a missing ECOG, any lab value). That is a design choice, not ground truth: a reader could argue a listed drug history is complete.</li>
-          </ul></li>
-        <li><b>Confident-wrong is the error that matters.</b>
-          <ul><li>A met or not-met verdict the profile does not support, which a coordinator cannot see.</li></ul></li>
-        <li><b>pass^3 is the strict score.</b>
-          <ul><li>A case counts only if all three repeats got every criterion right.</li></ul></li>
-        <li><b>Read the numbers with care.</b>
-          <ul>
-            <li>Intervals are 95% Wilson intervals over criteria, which are not fully independent, so they are optimistic.</li>
-            <li>Cases are synthetic and cleaner than real eligibility text.</li>
-            <li>Dev cases use one wording of each criterion and held-out cases another: tune on dev, judge on held-out once.</li>
-          </ul></li>
-      </ul>
+      <p><b>v0</b> the model alone · <b>v1</b> one Checker agent · <b>v2</b> the full pipeline. Method below.</p>
       <div class="filters">
         <label>Model <select id="model"></select></label>
-        <label>Split <select id="split"><option value="dev">dev</option><option value="heldout">held-out</option></select></label>
-        <label>Mode for the history chart <select id="mode"></select></label>
+        <label>Mode for the hill-climb chart <select id="mode"></select></label>
       </div>
     </div>
     <div class="two">
       <div class="card"><h3 id="layers-title">Layers</h3><div class="canvas"><canvas id="layers"></canvas></div></div>
-      <div class="card"><h3>Hill-climb: one change per version</h3><div class="canvas"><canvas id="history"></canvas></div></div>
+      <div class="card"><h3>Hill-climb: v0 → v1 → v2</h3><div class="canvas"><canvas id="history"></canvas></div></div>
     </div>
-    <div class="card"><h3>All runs for this model and split, best to worst</h3><div class="tablewrap" id="table"></div><p class="muted">Click a run to see where it goes wrong.</p></div>
+    <div class="card"><h3>All runs for this model, best to worst</h3><div class="tablewrap" id="table"></div><p class="muted">Click a run to see where it goes wrong.</p></div>
     <div class="card" id="drill" hidden></div>
+    <div class="card">
+      <h3>Methodology</h3>
+      <ul>
+        <li><b>Task.</b> Judge each criterion of a synthetic trial for a synthetic patient: met, not met or unknown.</li>
+        <li><b>Versions, same model, mode and cases.</b>
+          <ul>
+            <li><b>v0:</b> one call to the model with the profile, the criteria and a request for a JSON list. No instructions, schema or tools.</li>
+            <li><b>v1:</b> the app's Checker agent alone: its instructions, its output schema, and "not stated" for what the profile omits.</li>
+            <li><b>v2:</b> the full multi-agent pipeline: Checker, a quote check in code, an LLM Critic (not in Fast) and at most one revision.</li>
+          </ul></li>
+        <li><b>Sample.</b> <span id="sample"></span> Each version ran once on the same cases, fixed before any run.</li>
+        <li><b>Gold labels come from code, not from people or models.</b> A template writes each criterion and its answer, so there is no judge to disagree with. Open-world rule: met or not met only when the profile decides it, unknown when it is silent (an unlisted drug, a missing ECOG, any lab value). That is a design choice: a reader could argue a listed drug history is complete.</li>
+        <li><b>Accuracy</b> is the share of criteria with the gold verdict. A skipped criterion or an unreadable reply counts as wrong.</li>
+        <li><b>Confident-wrong</b> is the error that matters: a met or not-met verdict the profile does not support, which a coordinator cannot see.</li>
+        <li><b>pass^3</b> is the strict score: a case counts only if all three repeats got every criterion right.</li>
+        <li><b>Profile and guardrails</b> do not change between versions, so they are scored with v2 only.</li>
+        <li><b>The test is not independent of v1 and v2.</b> The Checker's instructions were improved earlier by studying its mistakes on these criterion templates, and no cases are held out. So the step from v0 to v1 is partly fitted to the test, and v1 and v2 sit at its ceiling.</li>
+        <li><b>v2 did not beat v1.</b> Fast changed little. In Balanced and Thinking, v2 scored lower than v1, and most of its mistakes were in cases the Critic sent back for revision.</li>
+        <li><b>Limits.</b> Cases are synthetic and cleaner than real eligibility text, so these scores overstate real accuracy. The sample is small to keep cost down: intervals are 95% Wilson over criteria, which are not independent, so they are optimistic, and small gaps between runs are noise.</li>
+      </ul>
+    </div>
   </div>
 </div>
 <script>
@@ -79,8 +82,6 @@ const el = (tag, attrs = {}, ...kids) => {
 const pct = (m) => (100 * m.rate).toFixed(0) + "%";
 const ci = (m) => `${(100 * m.ci[0]).toFixed(0)}–${(100 * m.ci[1]).toFixed(0)}%`;
 const LAYERS = ["fast", "balanced", "thinking"];
-const DISCARDED = new Set(["v3"]); // versions the keep rule rejected, see evals/HILLCLIMB.md
-const versionLabel = (v) => (DISCARDED.has(v) ? `${v} (discarded)` : v);
 const version = (v) => Number(v.replace(/\D/g, "")); // v0, v1, v2 ...
 
 let runs = [], models = {}, charts = {};
@@ -99,14 +100,14 @@ const datasets = (rs) => [series("accuracy %", css("--met"), rs.map((r) => r && 
 const options = (rs) => ({ maintainAspectRatio: false, scales: { y: { min: 0, max: 100 } }, plugins: { tooltip: tooltip(rs) } });
 
 function draw() {
-  const model = $("#model").value, split = $("#split").value, mode = $("#mode").value;
-  const mine = runs.filter((r) => r.meta.model === model && r.meta.split === split);
-  const latest = Math.max(...mine.filter((r) => !DISCARDED.has(r.meta.version)).map((r) => version(r.meta.version)), 0);
+  const model = $("#model").value, mode = $("#mode").value;
+  const mine = runs.filter((r) => r.meta.model === model);
+  const latest = Math.max(...mine.map((r) => version(r.meta.version)), 0);
   const layers = LAYERS.map((l) => mine.find((r) => r.meta.mode === l && version(r.meta.version) === latest));
   $("#layers-title").textContent = `The app's three modes at v${latest}`;
   chart("layers", { type: "bar", data: { labels: LAYERS, datasets: datasets(layers) }, options: options(layers) });
   const history = mine.filter((r) => r.meta.mode === mode).sort((a, b) => version(a.meta.version) - version(b.meta.version));
-  chart("history", { type: "line", data: { labels: history.map((r) => versionLabel(r.meta.version)), datasets: datasets(history) }, options: options(history) });
+  chart("history", { type: "line", data: { labels: history.map((r) => r.meta.version), datasets: datasets(history) }, options: options(history) });
   $("#table").replaceChildren(table(mine.sort((a, b) => b.summary.match.accuracy.rate - a.summary.match.accuracy.rate || a.summary.match.confident_wrong.rate - b.summary.match.confident_wrong.rate)));
 }
 
@@ -114,7 +115,7 @@ function table(rows) {
   const head = ["version", "layer", "accuracy", "confident-wrong", "unknown", "pass^3", "p50 / p90 s", "tokens in / out", "$ per 100 cases", "profile", "guardrails"];
   const body = rows.map((r) => {
     const m = r.summary.match, s = r.summary;
-    const cells = [versionLabel(r.meta.version), r.meta.mode, `${pct(m.accuracy)} (${ci(m.accuracy)})`, `${pct(m.confident_wrong)} (${ci(m.confident_wrong)})`, pct(m.unknown_rate), pct(m.pass_k),
+    const cells = [r.meta.version, r.meta.mode, `${pct(m.accuracy)} (${ci(m.accuracy)})`, `${pct(m.confident_wrong)} (${ci(m.confident_wrong)})`, pct(m.unknown_rate), pct(m.pass_k),
       `${m.seconds_p50.toFixed(0)} / ${m.seconds_p90.toFixed(0)}`, `${m.input_tokens.toFixed(0)} / ${m.output_tokens.toFixed(0)}`, "$" + m.usd_per_100.toFixed(2), s.profile ? pct(s.profile.fields) : "–", s.guard ? pct(s.guard.accuracy) : "–"];
     return el("tr", { class: "pick", onclick: (e) => { document.querySelectorAll("tr.on").forEach((t) => t.classList.remove("on")); e.currentTarget.classList.add("on"); drill(r.name); } }, ...cells.map((c, i) => el("td", { class: i > 1 ? "n" : "", text: c })));
   });
@@ -140,7 +141,7 @@ async function drill(name) {
   }
   const top = [...wrong.values()].sort((a, b) => b.n - a.n).slice(0, 15).map((w) => el("tr", {}, el("td", { text: w.text }), el("td", { text: w.gold }), el("td", { text: w.said }), el("td", { class: "n", text: w.n })));
   $("#drill").replaceChildren(
-    el("h3", { text: `${run.meta.model.split("/").pop()} · ${run.meta.mode} · ${run.meta.version} · ${run.meta.split}: where it goes wrong` }),
+    el("h3", { text: `${run.meta.model.split("/").pop()} · ${run.meta.mode} · ${run.meta.version}: where it goes wrong` }),
     el("table", { class: "rows" }, el("tr", {}, ...["criterion family", "criteria", "accuracy", "confident-wrong"].map((h) => el("th", { text: h }))), ...rows),
     el("h4", { text: `Wrong criteria, most frequent first (${top.length} of ${wrong.size} distinct)` }),
     el("p", { class: "muted", text: "Correct answer: what code computed from the criterion's template (unknown when the profile does not say). Agent said: the verdict the run returned. Times: how often it was wrong across repeats and cases." }),
@@ -155,7 +156,9 @@ async function drill(name) {
   const used = [...new Set(runs.map((r) => r.meta.model))];
   $("#model").replaceChildren(...used.map((id) => el("option", { value: id, text: models[id] ?? id })));
   $("#mode").replaceChildren(...LAYERS.map((l) => el("option", { value: l, text: l, selected: l === "balanced" })));
-  for (const id of ["model", "split", "mode"]) $("#" + id).addEventListener("change", draw);
+  for (const id of ["model", "mode"]) $("#" + id).addEventListener("change", draw);
+  const meta = runs[0]?.summary.match;
+  if (meta) $("#sample").textContent = `${meta.pass_k.n} cases (${meta.accuracy.n / runs[0].meta.k} criteria), each repeated ${runs[0].meta.k} times, for ${used.length} models × ${LAYERS.length} modes × 3 versions.`;
   if (runs.length) draw();
   else $("#table").replaceChildren(el("div", { class: "empty", text: "No eval runs yet. Run: uv run python -m evals.run_evals --model … --mode … --version v0" }));
 })();

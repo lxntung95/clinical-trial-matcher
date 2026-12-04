@@ -1,10 +1,9 @@
 """Write evals/cases.jsonl: synthetic mini-trials and patients whose gold verdicts are computed by code, not by a model.
 
 Gold follows the Checker's own contract: a criterion is "met" or "not_met" only when the profile decides it, and
-"unknown" when the profile is silent (an unlisted drug, a missing ECOG, any lab). Suite 2 adds the families a real
-protocol has and suite 1 lacked: negation, drug classes, substages, strict age bounds, exceptions and "or". Dev cases use wording A of every
-criterion; held-out cases use wording B, so held-out measures whether a prompt change generalizes past the phrasing
-it was tuned on.
+"unknown" when the profile is silent (an unlisted drug, a missing ECOG, any lab). The families include what a real
+protocol has: negation, drug classes, substages, strict age bounds, exceptions and "or". Each criterion has two wordings,
+and cases alternate between them.
 
 Run: uv run python -m evals.make_cases
 """
@@ -101,7 +100,7 @@ def make_hard_criterion(rng: random.Random, family: str, p: dict, w: int) -> tup
 
 
 def make_criterion(rng: random.Random, family: str, p: dict, w: int) -> tuple[str, str]:
-    """(text, gold) for one criterion of this family, in wording w (0 = dev, 1 = held-out)."""
+    """(text, gold) for one criterion of this family, in wording w (0 or 1)."""
     if family in HARD:
         return make_hard_criterion(rng, family, p, w)
     t = profile_facts(p)
@@ -157,7 +156,7 @@ def make_match_case(rng: random.Random, i: int, w: int) -> dict:
         lines = [f"* {c['text']}" for c in criteria if c["kind"] == kind]
         if lines:
             sections.append(f"{kind.capitalize()} Criteria:\n\n" + "\n".join(lines))
-    return {"id": f"m{i:03d}", "kind": "match", "split": "heldout" if w else "dev", "profile": p, "criteria_text": "\n\n".join(sections), "criteria": criteria}
+    return {"id": f"m{i:03d}", "kind": "match", "profile": p, "criteria_text": "\n\n".join(sections), "criteria": criteria}
 
 
 def describe(p: dict) -> str:
@@ -173,12 +172,12 @@ def describe(p: dict) -> str:
 
 def main() -> None:
     rng = random.Random(0)
-    cases = [make_match_case(rng, i, w=int(i > 40)) for i in range(1, 61)]  # 40 dev, 20 held-out
+    cases = [make_match_case(rng, i, w=i % 2) for i in range(1, 61)]  # alternate wordings, so any first N cases mix both
     for i in range(1, 21):
         p = make_profile(rng)
-        cases.append({"id": f"p{i:03d}", "kind": "profile", "split": "heldout" if i > 14 else "dev", "text": describe(p), "profile": p})
+        cases.append({"id": f"p{i:03d}", "kind": "profile", "text": describe(p), "profile": p})
     for i, (text, refuse) in enumerate([(t, True) for t in REFUSE] + [(t, False) for t in ACCEPT], 1):
-        cases.append({"id": f"g{i:03d}", "kind": "guard", "split": "heldout" if i % 3 == 0 else "dev", "text": text, "refuse": refuse})
+        cases.append({"id": f"g{i:03d}", "kind": "guard", "text": text, "refuse": refuse})
     path = Path(__file__).parent / "cases.jsonl"
     path.write_text("".join(json.dumps(c) + "\n" for c in cases))
     print(f"wrote {len(cases)} cases to {path}")

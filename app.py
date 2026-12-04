@@ -569,7 +569,7 @@ def trace(trace_id: str):
     if not os.environ.get("LANGFUSE_PUBLIC_KEY"):
         return {"rows": None, "message": "Langfuse is not configured on this server."}
     seen = -1
-    for _ in range(10):  # ingestion is eventual: done when the root has ended and the count stopped growing
+    for _ in range(30):  # ingestion is eventual, and has taken over 30 s: done when the root has ended and the count stopped growing
         # The query can outlast the client's 5 s default.
         observations = langfuse.api.observations.get_many(trace_id=trace_id, fields="core,basic", limit=1000, request_options={"timeout_in_seconds": 30}).data
         root = next((o for o in observations if o.name == "match-trials"), None)

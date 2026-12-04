@@ -45,12 +45,15 @@ if "K_REVISION" in os.environ:  # on Cloud Run, tie each trace to the deployed r
 langfuse = get_client()
 logger = logging.getLogger(__name__)
 
+# --- Models and modes ---
+
 # One model runs every agent of a run. Vertex AI serves all three through one OpenAI-compatible endpoint.
 MODELS = {
     "google/gemini-3.5-flash": "Gemini 3.5 Flash",
     "google/gemini-3.1-pro-preview": "Gemini 3.1 Pro",
     "openai/gpt-oss-120b-maas": "OpenAI gpt-oss-120b",
 }
+DEFAULT_MODEL = "google/gemini-3.5-flash"
 # USD per token, input and output (reasoning tokens bill as output), from Vertex AI's list prices in Dec 2026.
 PRICE = {
     "google/gemini-3.5-flash": (1.5e-6, 9e-6),
@@ -93,6 +96,7 @@ def tuned(agent: Agent, model: str, mode: Mode, **changes) -> Agent:
         model_settings=ModelSettings(reasoning=mode.reasoning),
         **changes,
     )
+
 
 # Each trial costs a Checker and a Critic call. Prompts ask for restraint; code enforces it.
 MAX_TRIALS = 8
@@ -327,6 +331,7 @@ Keep the order. Never change a verdict.
 - Write plain, specific sentences.""",
 )
 
+# --- The explainer: questions about a finished match ---
 
 explainer = Agent(
     name="Explainer",
@@ -339,6 +344,8 @@ profile and the ranked trials, each with its criteria verdicts.
   should verify with the patient or the trial team instead.
 - Plain sentences, at most three short paragraphs, no markdown.""",
 )
+
+# --- The pipeline: search, check, write ---
 
 
 async def match(profile: PatientProfile, stats: RunStats) -> dict:
@@ -433,9 +440,6 @@ def eval_run(name: str):
     if name not in {path.stem for path in RUNS.glob("*.json")}:
         raise HTTPException(404)
     return json.loads((RUNS / f"{name}.json").read_text())
-
-
-DEFAULT_MODEL = "google/gemini-3.5-flash"
 
 
 def pick(model: str, mode: str) -> tuple[str, Mode]:

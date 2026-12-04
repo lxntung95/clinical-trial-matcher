@@ -49,7 +49,7 @@ Gemini 3.5 Flash at list price, held-out cases, measured before dropping LiteLLM
 | Balanced | 3.33 | 13 / 19 | 1,378 / 3,471 |
 | Thinking | 3.37 | 18 / 41 | 1,375 / 3,511 |
 
-A full task (8 real trials, Profiler, Checkers, Critics, Writer) cost **$0.48 and 52 s** in balanced mode (33k in, 47k out). Reasoning tokens dominate: output is about 1.4x input. My first estimate, $0.01 to $0.03, was 15x too low. Evals cost $1 to $5 per configuration.
+A full task (8 real trials, Profiler, Checkers, Critics, Writer) cost **$0.48 to $0.75, 52 to 63 s** in balanced mode (two patients). Reasoning tokens dominate: output is about 1.4x input. My first estimate, $0.01 to $0.03, was 15x too low. Evals cost $1 to $5 per configuration.
 
 ## Metrics
 

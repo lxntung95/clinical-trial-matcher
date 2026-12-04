@@ -16,6 +16,35 @@
   </header>
 </div>
 <script src="/context-panel.js"></script>
-<script>showContext(new URLSearchParams(location.search).get("run")).then(() => contextPanel.scrollTo(0, 0)); // a finished run reads from the top</script>
+<script>
+// The run's events once: the diagram above, then course code's timeline below it.
+const run = encodeURIComponent(new URLSearchParams(location.search).get("run"));
+const json = (url) => fetch(url).then((r) => r.json());
+Promise.all([json("/context?session_id=" + run), json("/models")]).then(([{ events = [] }, { roles }]) => {
+  renderTimeline(events);
+  contextPanel.prepend(flow(events, roles));
+  contextPanel.scrollTo(0, 0); // a finished run reads from the top
+});
+
+function flow(events, roles) {
+  const agents = [...new Set(events.map((e) => e.agent))];
+  const checkers = agents.filter((a) => a.startsWith("Checker "));
+  const critics = agents.filter((a) => a.startsWith("Critic ")).length;
+  // a revision is the one thing that gives a Checker a second, different user message
+  const revised = checkers.filter((a) => new Set(events.filter((e) => e.agent === a && e.message?.role === "user").map((e) => e.message.content)).size > 1);
+  const node = (tag, className, ...kids) => { const n = document.createElement(tag); n.className = className; n.append(...kids); return n; };
+  const box = (name, text, code) => node("div", code ? "code" : "", node("b", "", name), text);
+  const boxes = [
+    box("Profiler", roles.Profiler),
+    box("Search", roles.search, true),
+    box(`Checker ×${checkers.length}` + (critics ? ` ⇄ Critic ×${critics}` : ""), `in parallel, one per trial. Revised: ${revised.length ? revised.join(", ") : "none"}`),
+    box("Rank", roles.rank, true),
+    box("Writer", roles.Writer),
+    box("Explainer", roles.Explainer),
+  ];
+  const note = events.length ? "No organizer agent: plain code (dashed) searches, fans out and ranks. Below, what each agent saw." : "This run's contexts are no longer kept on the server.";
+  return node("div", "flow", ...boxes.flatMap((b, i) => (i ? [node("span", "", "→"), b] : [b])), node("p", "ctx-note", note));
+}
+</script>
 </body>
 </html>

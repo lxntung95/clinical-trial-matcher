@@ -14,17 +14,17 @@ POST /profile -> Profiler (PatientProfile) <- PHI regex guardrail
 GET /run?profile&model&mode (SSE)
    CT.gov search -> age/sex filter -> first 8
    gather: Checker -> quote check -> Critic (if mode) -> one revision
-   rank in code -> Writer (verdicts only) -> report, trials, steps, stats
+   rank in code -> Writer (top 3) -> report, trials, steps, stats
 ```
 
 - **Profiler** extracts age, sex, condition, stage, ECOG, biomarkers and prior treatments. Advice requests are refused.
 - **Search** is code, not an LLM: the candidate list is already structured.
 - **Checker**, one per trial in parallel, returns met / not_met / unknown with the criterion quote and a reason. Its prompt says the profile lists only what was described, so an unlisted treatment is *unknown*.
 - **Quote check** is code: a quote must be a verbatim substring of the trial text, or the verdict is dropped. **Critic** (LLM) then audits the verdicts, with at most one revision.
-- **Ranking** is code: a failed inclusion or an applying exclusion drops the trial; the rest sort by fewest unknowns. The **Writer** sees only ranked verdicts.
+- **Ranking** is code: a failed inclusion or an applying exclusion drops the trial; the rest sort by fewest unknowns. The **Writer** summarizes only the top 3; code builds the report.
 - **Model and mode** are chosen by the user. One model runs every agent of a run: Gemini 3.5 Flash, 3.1 Pro, or OpenAI gpt-oss-120b (only Flash is evaluated). Modes: *fast* (low reasoning, no LLM Critic), *balanced*, *thinking* (medium reasoning). Claude is not enabled on this Vertex project.
-- **Explainer** answers a coordinator's follow-up questions from the profile and verdicts only, cites NCT ids, and refuses treatment advice.
-- **Observability**: Langfuse traces, with spans per step and an `rss_mb` score; after each run the Run tab reads that run's trace back from Langfuse and draws its waterfalls, beside the in-app tokens, dollars and memory.
+- **Explainer** answers follow-ups from the verdicts, with one tool (a matched trial's record), states its confidence, and refuses treatment advice.
+- **Observability**: Langfuse traces, with spans per step and an `rss_mb` score; the Run tab draws each run's Langfuse trace as waterfalls, beside tokens, dollars and memory.
 - **Deploy**: Cloud Run from GitHub, behind IAP.
 
 Concepts: structured output, human-in-the-loop, guardrails, parallel fan-out, generator/critic, offline eval with pass^k, hill-climbing, tracing. The README maps each to a file.

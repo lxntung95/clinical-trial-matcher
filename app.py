@@ -21,7 +21,9 @@ from agents import (
     InputGuardrailTripwireTriggered,
     ModelSettings,
     OpenAIChatCompletionsModel,
+    RunContextWrapper,
     Runner,
+    function_tool,
     input_guardrail,
 )
 from fastapi import FastAPI, HTTPException
@@ -111,6 +113,7 @@ def tuned(agent: Agent, model: str, mode: Mode, **changes) -> Agent:
 
 # Each trial costs a Checker and a Critic call. Prompts ask for restraint; code enforces it.
 MAX_TRIALS = 8
+TOP = 3  # trials the report summarizes
 DISCLAIMER = "This is a screening aid on a synthetic profile, not medical advice. Confirm every criterion with the trial team."
 
 
@@ -134,6 +137,7 @@ class Extraction(BaseModel):
 
 class Verdict(BaseModel):
     quote: str  # the criterion, copied exactly from the trial text: the citation
+    short: str  # the same criterion in a few words, for the page
     kind: Literal["inclusion", "exclusion"]
     verdict: Literal["met", "not_met", "unknown"]
     reason: str
@@ -146,6 +150,18 @@ class TrialVerdicts(BaseModel):
 class Audit(BaseModel):
     approved: bool
     feedback: str
+
+
+class TrialSummary(BaseModel):
+    nct_id: str
+    name: str
+    idea: str
+    pros: str
+    cons: str
+
+
+class Report(BaseModel):
+    trials: list[TrialSummary]
 
 
 # --- The profiler: free text in, a profile out ---
@@ -244,6 +260,7 @@ You check one patient against one clinical trial's eligibility criteria. You get
 profile and the trial's criteria text. Return one verdict per criterion.
 
 - quote: the criterion copied exactly from the text, character for character, one criterion per verdict.
+- short: that criterion in at most 6 words, such as "Age ≥ 18" or "No prior EGFR TKI".
 - kind: "inclusion" or "exclusion", from the section the criterion is under.
 - verdict: "met" if the criterion's statement is true of the patient, "not_met" if it is false,
   "unknown" if the profile doesn't say. So an exclusion criterion that is "met" excludes the patient.
@@ -327,22 +344,56 @@ def render(ranked: list[tuple[dict, list[Verdict]]]) -> str:
     return "\n\n".join(sections)
 
 
-# --- The writer: one call, after the checks end ---
+# --- The writer: one call, after the checks end. Code picks the trials and builds the report ---
 
 writer = Agent(
     name="Writer",
     instructions="""\
-You write a screening report in markdown for a clinical research coordinator, from the ranked trials you're given.
-Keep the order. Never change a verdict.
-
-- Start with a one-paragraph summary: how many trials have no failed criterion, how many are excluded.
-- Then one bullet per trial: its NCT id linking https://clinicaltrials.gov/study/<NCT id>, and one sentence on where
-  it stands: the failed criterion if any, otherwise what the coordinator must verify with the patient. The criteria
-  themselves are shown beside the report, so don't list them.
-- Write plain, specific sentences.""",
+You summarize the top-ranked trials of a screening for a clinical research coordinator. For each trial you're given:
+- nct_id: as given.
+- name: at most 8 words saying what the trial tests, and in whom.
+- idea: one concise sentence on what the trial does.
+- pros: one short sentence on what in the verdicts supports this patient fitting.
+- cons: one short sentence: the failed criterion if any, otherwise what must still be verified with the patient.
+Use only the trial summaries and verdicts. Never change a verdict or advise treatment. Plain, specific words.""",
+    output_type=Report,
 )
 
+
+def report_markdown(ranked: list[tuple[dict, list[Verdict]]], summaries: dict[str, TrialSummary]) -> str:
+    """The top trials in code's order. A summary for any other id is ignored; a missing one leaves the title."""
+    fits = sum(not rank_key(verdicts)[0] for _, verdicts in ranked)
+    lines = [f"Trials checked: {len(ranked)}. With no failed criterion: {fits}. Top {len(ranked[:TOP])}:", ""]
+    for n, (trial, verdicts) in enumerate(ranked[:TOP], 1):
+        nct_id, s = trial["nct_id"], summaries.get(trial["nct_id"])
+        excluded = " (excluded)" if rank_key(verdicts)[0] else ""
+        lines.append(f"{n}. [{nct_id}](https://clinicaltrials.gov/study/{nct_id}): **{s.name if s else trial['title']}**{excluded}")
+        if s:
+            lines += [f"    - {s.idea}", f"    - **Pros:** {s.pros}", f"    - **Cons:** {s.cons}"]
+    return "\n".join(lines)
+
+
 # --- The explainer: questions about a finished match ---
+
+
+@dataclass
+class Lookups:
+    allowed: set[str]  # the match's own trials
+    done: list[str]  # recorded here, so the page cites what was really looked up
+
+
+@function_tool
+async def look_up_trial(ctx: RunContextWrapper[Lookups], nct_id: str) -> str:
+    """The ClinicalTrials.gov record of one of the matched trials: summary, phases, interventions and sites."""
+    if nct_id not in ctx.context.allowed:
+        return "That is not one of this match's trials."
+    record = await clinicaltrials.study(nct_id)
+    ctx.context.done.append(nct_id)
+    return json.dumps(record)
+
+
+# Plain text, not structured output: gpt-oss returns nothing after a tool call when both are asked of it.
+CONFIDENCE = re.compile(r"\s*\**Confidence:\**\s*(confident|moderate|low)\b[.*\s]*\Z", re.IGNORECASE)
 
 explainer = Agent(
     name="Explainer",
@@ -350,11 +401,29 @@ explainer = Agent(
 You answer a clinical research coordinator's question about a screening that is already done. You get the patient
 profile and the ranked trials, each with its criteria verdicts.
 
-- Answer only from the profile and the verdicts. Cite trials by NCT id. Say "not stated" for what the profile leaves out.
+- Answer from the profile and the verdicts. For what they don't cover about a trial (phase, treatment given,
+  design, sites), call look_up_trial. Cite trials by NCT id. Say "not stated" for what the profile leaves out.
 - Never advise what treatment a patient should take or whether to enroll: say you cannot, and name what the coordinator
   should verify with the patient or the trial team instead.
-- Plain sentences, at most three short paragraphs, no markdown.""",
+- Plain sentences, at most three short paragraphs, no markdown.
+- End with one last line, exactly "Confidence: confident", "Confidence: moderate" or "Confidence: low": confident
+  when the answer rests on met or not_met verdicts or a trial record, moderate when it rests on unknowns, low when
+  neither says.""",
+    tools=[look_up_trial],
 )
+
+# What each step and agent does, said once for every page.
+ROLES = {
+    "Profiler": "reads the description into a profile",
+    "search": "code: recruiting ClinicalTrials.gov trials that admit this age and sex",
+    "check": "a Checker and a Critic per trial, all in parallel",
+    "Checker": "judges each eligibility criterion of one trial",
+    "Critic": "audits that Checker, which may then revise once (no Critic in Fast)",
+    "rank": "code: no failed criterion first, then fewest unknowns",
+    "write": "the Writer summarizes the top 3",
+    "Writer": "names each top trial, with its main idea, pros and cons",
+    "Explainer": "answers your questions, looking up a trial record if needed",
+}
 
 # --- The pipeline: search, check, write ---
 
@@ -373,17 +442,23 @@ async def match(profile: PatientProfile, stats: RunStats) -> dict:
             checked = await asyncio.gather(*(check_trial(n, t, profile, stats) for n, t in enumerate(trials, 1)))
         ranked = sorted(zip(trials, checked), key=lambda pair: rank_key(pair[1]))
 
-        # The Writer sees only the question and the verdicts.
+        # The Writer sees only the top trials: their verdicts and what each is about.
         with stats.step("write"):
-            report = await Runner.run(tuned(writer, stats.model, stats.mode), f"Patient: {profile.model_dump_json()}\n\n{render(ranked)}", hooks=stats)
-        span.update(output=report.final_output)
+            top = ranked[:TOP]
+            about = "\n".join(f"{t['nct_id']}: {t['summary']}" for t, _ in top)
+            written = await Runner.run(tuned(writer, stats.model, stats.mode), f"Patient: {profile.model_dump_json()}\n\n{render(top)}\n\nTrial summaries:\n{about}", hooks=stats)
+        summaries = {s.nct_id: s for s in written.final_output.trials}
+        report = report_markdown(ranked, summaries)
+        names = {t["nct_id"]: summaries[t["nct_id"]].name if t["nct_id"] in summaries else t["title"] for t, _ in top}
+        span.update(output=report)
         langfuse.score_current_trace(name="rss_mb", value=max(step["rss_mb"] for step in stats.steps))
         return {
-            "report": f"{report.final_output}\n\n---\n{DISCLAIMER}",
+            "report": f"{report}\n\n---\n{DISCLAIMER}",
             "trials": [
                 {
                     "nct_id": t["nct_id"],
                     "title": t["title"],
+                    **({"name": names[t["nct_id"]]} if t["nct_id"] in names else {}),  # only the top trials
                     "url": f"https://clinicaltrials.gov/study/{t['nct_id']}",
                     "excluded": rank_key(verdicts)[0],
                     "failed": sum(_fails(v) for v in verdicts),
@@ -392,7 +467,7 @@ async def match(profile: PatientProfile, stats: RunStats) -> dict:
                 }
                 for t, verdicts in ranked
             ],
-            "sources": sources + [{"label": f"{t['title']} ({t['nct_id']})", "url": f"https://clinicaltrials.gov/study/{t['nct_id']}"} for t, _ in ranked],
+            "sources": sources + [{"label": t["title"], "url": f"https://clinicaltrials.gov/study/{t['nct_id']}"} for t, _ in ranked],
             "stats": stats.summary(),
             "trace_id": langfuse.get_current_trace_id(),  # the Run tab reads this run's trace back from Langfuse
         }
@@ -461,7 +536,7 @@ def pick(model: str, mode: str) -> tuple[str, Mode]:
 
 @app.get("/models")
 def models():
-    return {"models": MODELS, "modes": {key: mode.label for key, mode in MODES.items()}, "default_model": DEFAULT_MODEL}
+    return {"models": MODELS, "modes": {key: mode.label for key, mode in MODES.items()}, "default_model": DEFAULT_MODEL, "roles": ROLES}
 
 
 @app.get("/trace/{trace_id}")
@@ -513,7 +588,7 @@ async def profile(description: Description):
 
 
 class RankedTrial(BaseModel):
-    nct_id: str
+    nct_id: str = Field(pattern=r"^NCT\d{8}$")  # the lookup tool puts it in a URL
     title: str
     verdicts: list[Verdict]
 
@@ -529,15 +604,24 @@ class Ask(BaseModel):
 
 @app.post("/ask")
 async def ask(request: Ask):
-    """Answer a question about a finished match from its profile and verdicts. Nothing is searched."""
+    """Answer a question about a finished match from its profile, verdicts and, if needed, its trials' records."""
     if PHI.search(request.question):  # the question only: the trials' own text may hold dates
         raise HTTPException(422, PHI_REFUSAL)
     model, mode = pick(request.model, request.mode)
     verdicts = render([({"nct_id": t.nct_id, "title": t.title}, t.verdicts) for t in request.trials])
     prompt = f"Patient profile: {profile_text(request.profile)}\n\nRanked trials:\n{verdicts}\n\nQuestion: {request.question}"
     with propagate_attributes(trace_name="answer-question", session_id=request.session_id, tags=[model, request.mode]):
-        answer = await Runner.run(tuned(explainer, model, mode), prompt)
-    return {"answer": answer.final_output}
+        lookups = Lookups({t.nct_id for t in request.trials}, [])
+        result = await Runner.run(tuned(explainer, model, mode), prompt, context=lookups)
+    answer, stated = result.final_output, CONFIDENCE.search(result.final_output)
+    if stated:
+        answer = answer[: stated.start()]
+    return {
+        "answer": answer,
+        "confidence": stated[1].lower() if stated else None,
+        "cited": [t.nct_id for t in request.trials if t.nct_id in answer],
+        "looked_up": list(dict.fromkeys(lookups.done)),
+    }
 
 
 @app.get("/run")

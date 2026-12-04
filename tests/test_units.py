@@ -21,7 +21,7 @@ WEB = Path(__file__).parent.parent / "web"
 
 
 def verdict(kind, result, quote="q"):
-    return app.Verdict(quote=quote, kind=kind, verdict=result, reason="")
+    return app.Verdict(quote=quote, short=quote, kind=kind, verdict=result, reason="")
 
 
 # --- clinicaltrials: the age/sex filter and the unit conversion ---
@@ -87,6 +87,16 @@ def test_pick_validates_model_and_mode():
             app.pick(model, mode)
 
 
+def test_report_lists_the_top_trials_in_code_order():
+    ranked = [({"nct_id": f"NCT0000000{n}", "title": f"title {n}"}, [verdict("inclusion", "met" if n < 4 else "not_met")]) for n in (2, 1, 3, 4)]
+    summaries = {i: app.TrialSummary(nct_id=i, name=f"name of {i}", idea="idea", pros="pro", cons="con") for i in ("NCT00000001", "NCT00000004", "NCT00000009")}
+    report = app.report_markdown(ranked, summaries)
+    assert report.startswith("Trials checked: 4. With no failed criterion: 3. Top 3:")
+    assert re.findall(r"^\d\. \[(NCT\d+)\]", report, re.MULTILINE) == ["NCT00000002", "NCT00000001", "NCT00000003"]
+    assert "**name of NCT00000001**" in report and "**title 2**" in report  # no summary: the title stands in
+    assert "NCT00000004" not in report and "NCT00000009" not in report
+
+
 # --- the evals: scoring and gold labels ---
 
 
@@ -98,8 +108,9 @@ def test_reasoning_tokens_count_as_output(model):
 # --- the endpoints, with a canned model and a canned search ---
 
 PATIENT = {"age": 58, "sex": "female", "condition": "lung cancer", "stage": "IV", "prior_treatments": [], "ecog": 1, "biomarkers": []}
-TRIAL = {"nct_id": "NCT00000001", "title": "A trial", "criteria": "Inclusion Criteria:\n\n* Age 18 years or older"}
-VERDICT = {"quote": "Age 18 years or older", "kind": "inclusion", "verdict": "met", "reason": "58"}
+TRIAL = {"nct_id": "NCT00000001", "title": "A trial", "summary": "Tests a drug.", "criteria": "Inclusion Criteria:\n\n* Age 18 years or older"}
+TRIALS = [{**TRIAL, "nct_id": f"NCT0000000{n}"} for n in range(1, 5)]
+VERDICT = {"quote": "Age 18 years or older", "short": "Age ≥ 18", "kind": "inclusion", "verdict": "met", "reason": "58"}
 web = TestClient(app.app)
 
 
@@ -110,6 +121,7 @@ def model(monkeypatch):
 
     def reply(request):
         calls.append(json.loads(request.content))
+        asked = str(calls[-1]["messages"][:2][-1]["content"])  # the first user message
         system, user = (str(m["content"]) for m in (calls[-1]["messages"][0], calls[-1]["messages"][-1]))
         if "boom" in user:
             return httpx.Response(400, json={"error": {"message": "forced failure"}})
@@ -119,18 +131,28 @@ def model(monkeypatch):
             text = json.dumps({"verdicts": [VERDICT]})
         elif "You audit" in system:
             text = json.dumps({"approved": True, "feedback": ""})
+        elif "You summarize the top-ranked" in system:
+            text = json.dumps({"trials": [{"nct_id": "NCT00000001", "name": "Drug in lung cancer", "idea": "i", "pros": "p", "cons": "c"}]})
+        elif "look up" in asked and calls[-1]["messages"][-1]["role"] != "tool":  # the Explainer asks for its tool
+            lookups = [{"id": f"c{n}", "type": "function", "function": {"name": "look_up_trial", "arguments": json.dumps({"nct_id": i})}} for n, i in enumerate(re.findall(r"NCT\d+", asked.split("Question:")[1]))]
+            text = None
         else:
-            text = "ok"
+            text = "NCT00000001 is closest.\n\nConfidence: moderate"
         usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 22, "completion_tokens_details": {"reasoning_tokens": 7}}  # as Vertex sends it
-        choice = {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": text}}
+        message = {"role": "assistant", "content": text} if text else {"role": "assistant", "content": None, "tool_calls": lookups}
+        choice = {"index": 0, "finish_reason": "stop" if text else "tool_calls", "message": message}
         return httpx.Response(200, json={"id": "x", "object": "chat.completion", "created": 0, "model": "m", "choices": [choice], "usage": usage})
 
     async def search(condition, age, sex, limit):
-        return ([] if condition == "none" else [TRIAL]), "https://clinicaltrials.gov/search"
+        return ([] if condition == "none" else TRIALS), "https://clinicaltrials.gov/search"
 
     fake = AsyncOpenAI(api_key="x", base_url="http://fake/v1", max_retries=0, http_client=httpx.AsyncClient(transport=httpx.MockTransport(reply)))
     monkeypatch.setattr(app, "client", lambda: fake)
+    async def study(nct_id):
+        return {"title": nct_id, "phases": ["PHASE2"]}
+
     monkeypatch.setattr(clinicaltrials, "search", search)
+    monkeypatch.setattr(clinicaltrials, "study", study)
     return calls
 
 
@@ -148,7 +170,13 @@ def test_profile_returns_a_profile_and_refuses_phi_before_the_model(model):
 def test_run_streams_ranked_trials(model):
     events = run_events()
     assert [events[0]["type"], events[1]["type"], events[-1]["type"]] == ["start", "activity", "done"]
-    assert [(t["nct_id"], t["excluded"], len(t["verdicts"])) for t in events[-1]["trials"]] == [("NCT00000001", False, 1)]
+    trials = events[-1]["trials"]
+    assert [(t["nct_id"], t.get("name"), t["verdicts"][0]["short"]) for t in trials] == [
+        ("NCT00000001", "Drug in lung cancer", "Age ≥ 18"),
+        ("NCT00000002", "A trial", "Age ≥ 18"),
+        ("NCT00000003", "A trial", "Age ≥ 18"),
+        ("NCT00000004", None, "Age ≥ 18"),
+    ]
 
 
 def test_run_with_no_trials_says_so_without_a_model_call(model):
@@ -164,9 +192,17 @@ def test_run_failure_reaches_the_page_and_the_log(model, caplog):
 
 def test_ask_answers_and_refuses_phi(model):
     request = {"question": "Which is closest?", "profile": PATIENT, "trials": [{**TRIAL, "verdicts": [VERDICT]}], "session_id": "s"}
-    assert web.post("/ask", json=request).json() == {"answer": "ok"}
+    assert web.post("/ask", json=request).json() == {"answer": "NCT00000001 is closest.", "confidence": "moderate", "cited": ["NCT00000001"], "looked_up": []}
     assert web.post("/ask", json={**request, "question": "Call 212-555-0143"}).status_code == 422
+    assert web.post("/ask", json={**request, "trials": [{**request["trials"][0], "nct_id": "../x"}]}).status_code == 422
     assert len(model) == 1
+
+
+def test_ask_reports_real_lookups_and_refuses_other_trials(model):
+    request = {"question": "look up NCT00000001 and NCT00000009", "profile": PATIENT, "trials": [{**TRIAL, "verdicts": [VERDICT]}]}
+    assert web.post("/ask", json=request).json()["looked_up"] == ["NCT00000001"]
+    replies = [m["content"] for m in model[-1]["messages"] if m["role"] == "tool"]
+    assert "PHASE2" in replies[0] and "not one of this match" in replies[1]
 
 
 def test_wilson_interval():

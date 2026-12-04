@@ -117,8 +117,13 @@ footer { padding: 8px 16px 14px; }
 .trial summary { cursor: pointer; font-size: 12px; color: var(--muted); }
 .verdict { border-left: 3px solid var(--border); padding: 4px 8px; margin: 6px 0; font-size: 13px; }
 .verdict.met { border-color: var(--met); } .verdict.unknown { border-color: var(--unknown); } .verdict.failed { border-color: var(--failed); }
-.verdict q { display: block; font: 12px var(--mono); }
-.verdict small { color: var(--muted); }
+.verdict { display: flex; justify-content: space-between; gap: 8px; }
+.verdict small { color: var(--muted); white-space: nowrap; }
+.other { font-size: 13px; margin-bottom: 8px; }
+.other div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.other small { color: var(--muted); }
+.roles { font-size: 12px; color: var(--muted); margin: 8px 0; }
+.badge.confident { background: var(--met-soft); color: var(--met); } .badge.moderate { background: var(--unknown-soft); color: var(--unknown); } .badge.low { background: var(--failed-soft); color: var(--failed); }
 
 /* run tab: a waterfall of when each step and agent ran */
 .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; margin-bottom: 14px; }
@@ -134,8 +139,15 @@ footer { padding: 8px 16px 14px; }
 .rows th, .rows td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--border); }
 .rows td.n, .rows th.n { text-align: right; font-family: var(--mono); }
 h4 { margin: 14px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
-.src { border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; margin-bottom: 8px; font-size: 13px; overflow-wrap: anywhere; }
+.sources { font-size: 13px; padding-left: 20px; overflow-wrap: anywhere; }
+.sources li { margin-bottom: 10px; }
 
 /* the Agents page: the shared context panel mounts itself fixed on <body>; here it fills the page under the header */
 body.agents { margin-right: 0; }
 body.agents #context-panel { top: 52px; left: 0; width: auto; border-left: 0; }
+.flow { position: sticky; left: 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: stretch; padding: 12px 0; font-family: system-ui, sans-serif; }
+.flow div { flex: 1 1 120px; border: 1px solid var(--accent); border-radius: 10px; padding: 8px; color: var(--muted); }
+.flow div.code { border-style: dashed; border-color: var(--border); }
+.flow b { display: block; color: var(--text); }
+.flow span { align-self: center; }
+.flow p { flex-basis: 100%; margin: 0; }

@@ -99,7 +99,12 @@ let current = null;
 let source = null; // the open /run stream
 const describe = $("#input").placeholder;
 const dots = () => el("div", { class: "dots", "aria-label": "Working" }, el("i"), el("i"), el("i"));
-const exchange = ({ q, a }) => [el("div", { class: "bubble-user", text: q }), a === null ? dots() : el("div", { class: "card", style: "white-space: pre-wrap", text: a })];
+// Under an answer: how sure it is, and what it rested on (an error message has neither).
+const basis = ({ confidence, cited, looked_up }) => cited && el("div", { class: "badges" },
+  confidence && el("span", { class: "badge " + confidence, text: confidence[0].toUpperCase() + confidence.slice(1) }),
+  el("span", { class: "muted", text: "Based on: " + ["this screening", ...cited, looked_up.length ? "looked up " + looked_up.join(", ") + " on ClinicalTrials.gov" : "no new lookup"].join(" · ") }));
+const exchange = (turn) => [el("div", { class: "bubble-user", text: turn.q }), turn.a === null ? dots() : el("div", { class: "card" }, el("div", { style: "white-space: pre-wrap", text: turn.a }), basis(turn) || null)];
+const roles = (names) => el("div", { class: "roles" }, ...names.map((name) => el("div", {}, el("b", { text: name }), ": " + options.roles[name])));
 const fresh = () => ({ id: crypto.randomUUID(), created: Date.now(), text: "", profile: null, model: store.prefs.model || options.default_model, mode: store.prefs.mode || "balanced", result: null, error: null, runId: null });
 
 function render() {
@@ -123,7 +128,7 @@ function render() {
 const chips = (list) => list.map(([label, text]) => el("button", { class: "chipbtn", title: text, onclick: () => { $("#input").value = text; $("#input").focus(); }, text: label }));
 function welcome() {
   return el("div", { class: "card" },
-    el("p", { text: "Describe a synthetic patient (age, sex, condition), or pick an example, then press Extract profile." }),
+    el("p", { text: "First: describe a synthetic patient (age, sex, condition), or pick an example, then press Extract profile." }),
     el("div", { class: "chips" }, ...chips(STARTERS)));
 }
 
@@ -178,7 +183,8 @@ async function ask() {
   try {
     const res = await fetch("/ask", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question, profile: current.profile, trials: current.result.trials, model: current.model, mode: current.mode, session_id: current.runId }) });
     const body = await res.json();
-    turn.a = res.ok ? body.answer : typeof body.detail === "string" ? body.detail : "The question could not be answered.";
+    if (res.ok) { const { answer, ...rest } = body; Object.assign(turn, rest, { a: answer }); }
+    else turn.a = typeof body.detail === "string" ? body.detail : "The question could not be answered.";
   } catch (e) { turn.a = "Could not reach the server: " + e.message; }
   save();
   $("#extract-btn").disabled = false;
@@ -195,7 +201,7 @@ function search() {
   const button = $("#search-btn");
   button.textContent = "Stop"; button.classList.add("stop"); button.onclick = () => finish("Stopped.");
   button.before(dots());
-  button.parentElement.after(timeline); // below the buttons, so Stop stays put as lines arrive
+  button.parentElement.after(roles(["search", "Checker", "Critic", "rank", "Writer"]), timeline); // below the buttons, so Stop stays put as lines arrive
   const began = Date.now();
   let last = "starting";
   source = new EventSource("/run?" + params);
@@ -254,25 +260,35 @@ const empty = (text) => el("div", { class: "empty", text });
 
 function renderEvidence() {
   const r = current.result;
-  $("#trials-pane").replaceChildren(...(r ? r.trials.map(trialCard) : [empty("Ranked trials appear here, each with its criteria and the exact text they were checked against.")]));
+  $("#trials-pane").replaceChildren(...(r ? trialList(r.trials) : [empty("Ranked trials appear here, each with its criteria and the exact text they were checked against.")]));
   if (r && !r.trials.length) $("#trials-pane").replaceChildren(empty(r.report));
   $("#run-pane").replaceChildren(...(r ? runPane(r) : [empty("Timings, tokens, cost and memory of the run appear here.")]));
-  $("#sources-pane").replaceChildren(...(r ? r.sources.map(sourceCard) : [empty("The search query and every trial record used appear here.")]));
+  $("#sources-pane").replaceChildren(...(r ? sourceList(r.sources) : [empty("The search query and every trial record used appear here.")]));
   const link = $("#agents-link"); // the server keeps the last 50 runs' contexts
   link.hidden = !(r && current.runId);
   link.href = "/agents?run=" + current.runId;
 }
 
+// The top trials in full, with each criterion in a few words (the verbatim quote on hover); the rest, a line each.
 function trialCard(trial, index) {
   const total = trial.verdicts.length || 1, ok = total - trial.failed - trial.unknown;
   const segment = (cls, n) => el("i", { class: cls, style: `width:${(100 * n) / total}%`, title: `${n} ${cls}` });
-  const rows = trial.verdicts.map((v) => el("div", { class: "verdict " + (v.failed ? "failed" : v.verdict === "unknown" ? "unknown" : "met") },
-    el("q", { text: v.quote }), el("small", { text: `${v.kind} · ${v.verdict.replace("_", " ")} · ${v.reason}` })));
+  const rows = trial.verdicts.map((v) => {
+    const [cls, label] = v.failed ? ["failed", "fails"] : v.verdict === "unknown" ? ["unknown", "to verify"] : ["met", "ok"];
+    return el("div", { class: "verdict " + cls, title: `"${v.quote}"\n${v.kind}: ${v.reason}` }, el("span", { text: v.short }), el("small", { text: label }));
+  });
   return el("div", { class: "trial", id: "trial-" + trial.nct_id },
-    el("h3", {}, `${index + 1}. `, el("a", { href: trial.url, target: "_blank", rel: "noopener noreferrer", text: trial.nct_id }), el("span", { class: "status " + (trial.excluded ? "out" : "ok"), text: trial.excluded ? "excluded" : "no failed criterion" })),
-    el("div", { text: trial.title, class: "muted" }),
+    el("h3", {}, `${index + 1}. `, trialLink(trial), el("span", { class: "status " + (trial.excluded ? "out" : "ok"), text: trial.excluded ? "excluded" : "no failed criterion" })),
+    el("div", { text: trial.name, title: trial.title }),
     el("div", { class: "bar" }, segment("met", ok), segment("unknown", trial.unknown), segment("failed", trial.failed)),
-    el("details", {}, el("summary", { text: `${ok} satisfied · ${trial.unknown} unknown · ${trial.failed} failed: show every criterion` }), ...rows));
+    el("details", {}, el("summary", { text: `${ok} satisfied · ${trial.unknown} to verify · ${trial.failed} failed` }), ...rows));
+}
+const trialLink = (trial) => el("a", { href: trial.url, target: "_blank", rel: "noopener noreferrer", text: trial.nct_id });
+function trialList(trials) {
+  const top = trials.filter((t) => t.name), rest = trials.filter((t) => !t.name);
+  const line = (t, i) => el("div", { class: "other" }, el("div", { title: t.title }, `${top.length + i + 1}. `, trialLink(t), " " + t.title),
+    el("small", { text: t.excluded ? "Fails: " + t.verdicts.find((v) => v.failed).short : `${t.unknown} to verify` }));
+  return [...top.map(trialCard), ...(rest.length ? [el("h4", { text: "Checked, not in the top 3" }), ...rest.map(line)] : [])];
 }
 
 function lane(label, start, size, total, cls = "", text = fmt(size) + " s") {
@@ -287,6 +303,7 @@ function runPane(r) {
   return [
     el("div", { class: "stats" }, stat(fmt(s.seconds) + " s", "whole turn"), stat(usd(s.usd), "cost"), stat(s.input_tokens + " / " + s.output_tokens, "tokens in / out"),
       stat(String(s.counts.revised ?? 0), "revised after a critique"), stat(String(s.counts.quotes_dropped ?? 0), "quotes dropped (not verbatim)")),
+    roles(["search", "check", "write", "Checker", "Critic", "Writer"]),
     ...(r.trace?.rows ? [
       el("h4", { text: "Pipeline steps, from this run's Langfuse trace" }),
       el("div", { class: "water" }, ...traced("step", "step")),
@@ -299,7 +316,12 @@ function runPane(r) {
     el("div", { class: "water" }, ...byCost.map((c) => lane(c.agent, 0, c.usd, byCost[0].usd, "alt", usd(c.usd)))),
   ];
 }
-const sourceCard = (src) => el("div", { class: "src" }, el("a", { href: src.url, target: "_blank", rel: "noopener noreferrer", text: src.label }), src.retrieved ? el("div", { class: "muted", text: "retrieved " + src.retrieved }) : null);
+// Every source comes from the one search, so it is dated once.
+const sourceList = (sources) => [
+  el("div", { class: "muted", text: `Retrieved ${sources[0].retrieved} from ClinicalTrials.gov` }),
+  el("ol", { class: "sources" }, ...sources.map((src) => el("li", {}, el("div", { text: src.label }),
+    el("a", { href: src.url, target: "_blank", rel: "noopener noreferrer", text: src.url.includes("/study/") ? src.url.replace("https://", "") : "Repeat this search" })))),
+];
 
 // ---- sidebar
 function renderSidebar() {

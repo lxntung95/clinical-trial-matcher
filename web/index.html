@@ -103,7 +103,9 @@ const dots = () => el("div", { class: "dots", "aria-label": "Working" }, el("i")
 const basis = ({ confidence, cited, looked_up }) => cited && el("div", { class: "badges" },
   confidence && el("span", { class: "badge " + confidence, text: confidence[0].toUpperCase() + confidence.slice(1) }),
   el("span", { class: "muted", text: "Based on: " + ["this screening", ...cited, looked_up.length ? "looked up " + looked_up.join(", ") + " on ClinicalTrials.gov" : "no new lookup"].join(" · ") }));
-const exchange = (turn) => [el("div", { class: "bubble-user", text: turn.q }), turn.a === null ? dots() : el("div", { class: "card" }, el("div", { style: "white-space: pre-wrap", text: turn.a }), basis(turn) || null)];
+const exchange = (turn) => [el("div", { class: "bubble-user", text: turn.q }), turn.a === null ? dots() : el("div", { class: "card" }, el("div", { style: "white-space: pre-wrap", text: turn.a }), basis(turn) || null,
+  ...Object.entries(turn.records ?? {}).map(([id, record]) => el("details", { class: "lookup" }, // saved answers from before this have none
+    el("summary", { text: `Tool call: look_up_trial("${id}")` }), el("pre", { text: JSON.stringify(record, null, 2) }))))];
 const roles = (names) => el("div", { class: "roles" }, ...names.map((name) => el("div", {}, el("b", { text: name }), ": " + options.roles[name])));
 const fresh = () => ({ id: crypto.randomUUID(), created: Date.now(), text: "", profile: null, model: store.prefs.model || options.default_model, mode: store.prefs.mode || "balanced", result: null, error: null, runId: null });
 

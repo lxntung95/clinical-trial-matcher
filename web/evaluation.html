@@ -19,6 +19,8 @@
   .tablewrap { overflow-x: auto; }
   .card h3 { margin: 0 0 8px; font-size: 15px; }
   .card ul { margin: 4px 0 8px; padding-left: 20px; }
+  .method { font-size: 13px; font-style: italic; color: var(--muted); }
+  .method summary { cursor: pointer; }
 </style>
 </head>
 <body>
@@ -42,8 +44,8 @@
     </div>
     <div class="card"><h3>All runs for this model, best to worst</h3><div class="tablewrap" id="table"></div><p class="muted">Click a run to see where it goes wrong.</p></div>
     <div class="card" id="drill" hidden></div>
-    <div class="card">
-      <h3>Methodology</h3>
+    <details class="card method">
+      <summary>Methodology</summary>
       <ul>
         <li><b>Task.</b> Judge each criterion of a synthetic trial for a synthetic patient: met, not met or unknown.</li>
         <li><b>Versions, same model, mode and cases.</b>
@@ -62,7 +64,7 @@
         <li><b>The Critic was fixed before this run.</b> A first run had v2 below v1 in Balanced and Thinking: the Critic read an exclusion's "met" as "eligible" and flipped correct verdicts. It now gets the Checker's verdict rules. We checked it on separate development cases, where it cut confident-wrong but v1 scored above the 95% ceiling we had set in advance; we went on anyway.</li>
         <li><b>Limits.</b> Cases are synthetic and cleaner than real eligibility text, so these scores overstate real accuracy. The sample is small to keep cost down: intervals are 95% Wilson over criteria, which are not independent, so they are optimistic, and small gaps between runs are noise. The step from v1 to v2 is small: it points the same way in all six configurations, but one configuration alone does not prove it.</li>
       </ul>
-    </div>
+    </details>
   </div>
 </div>
 <script>

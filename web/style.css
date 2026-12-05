@@ -114,7 +114,8 @@ footer { padding: 8px 16px 14px; }
 .status.ok { background: var(--met-soft); color: var(--met); } .status.out { background: var(--failed-soft); color: var(--failed); }
 .bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--surface-2); margin: 8px 0 4px; }
 .bar i { display: block; } .bar .met { background: var(--met); } .bar .unknown { background: var(--unknown); } .bar .failed { background: var(--failed); }
-.trial summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.lookup pre { font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.trial summary, .lookup summary { cursor: pointer; font-size: 12px; color: var(--muted); }
 .verdict { border-left: 3px solid var(--border); padding: 4px 8px; margin: 6px 0; font-size: 13px; }
 .verdict.met { border-color: var(--met); } .verdict.unknown { border-color: var(--unknown); } .verdict.failed { border-color: var(--failed); }
 .verdict { display: flex; justify-content: space-between; gap: 8px; }

@@ -198,7 +198,7 @@ def test_run_failure_reaches_the_page_and_the_log(model, caplog):
 
 def test_ask_answers_and_refuses_phi(model):
     request = {"question": "Which is closest?", "profile": PATIENT, "trials": [{**TRIAL, "verdicts": [VERDICT]}], "session_id": "s"}
-    assert web.post("/ask", json=request).json() == {"answer": "NCT00000001 is closest.", "confidence": "moderate", "cited": ["NCT00000001"], "looked_up": []}
+    assert web.post("/ask", json=request).json() == {"answer": "NCT00000001 is closest.", "confidence": "moderate", "cited": ["NCT00000001"], "looked_up": [], "records": {}}
     assert web.post("/ask", json={**request, "question": "Call 212-555-0143"}).status_code == 422
     assert web.post("/ask", json={**request, "trials": [{**request["trials"][0], "nct_id": "../x"}]}).status_code == 422
     assert len(model) == 1
@@ -226,7 +226,8 @@ def test_a_reply_that_does_not_parse_is_asked_once_more(model, monkeypatch, fail
 
 def test_ask_reports_real_lookups_and_refuses_other_trials(model):
     request = {"question": "look up NCT00000001 and NCT00000009", "profile": PATIENT, "trials": [{**TRIAL, "verdicts": [VERDICT]}]}
-    assert web.post("/ask", json=request).json()["looked_up"] == ["NCT00000001"]
+    body = web.post("/ask", json=request).json()
+    assert body["looked_up"] == ["NCT00000001"] and body["records"]["NCT00000001"]["phases"] == ["PHASE2"]
     replies = [m["content"] for m in model[-1]["messages"] if m["role"] == "tool"]
     assert "PHASE2" in replies[0] and "not one of this match" in replies[1]
 

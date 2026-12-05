@@ -396,7 +396,7 @@ def report_markdown(ranked: list[tuple[dict, list[Verdict]]], summaries: dict[st
 @dataclass
 class Lookups:
     allowed: set[str]  # the match's own trials
-    done: list[str]  # recorded here, so the page cites what was really looked up
+    done: dict[str, dict]  # nct_id -> record, so the page shows what was really looked up
 
 
 @function_tool
@@ -405,7 +405,7 @@ async def look_up_trial(ctx: RunContextWrapper[Lookups], nct_id: str) -> str:
     if nct_id not in ctx.context.allowed:
         return "That is not one of this match's trials."
     record = await clinicaltrials.study(nct_id)
-    ctx.context.done.append(nct_id)
+    ctx.context.done[nct_id] = record
     return json.dumps(record)
 
 
@@ -640,7 +640,7 @@ async def ask(request: Ask):
     verdicts = render([({"nct_id": t.nct_id, "title": t.title}, t.verdicts) for t in request.trials])
     prompt = f"Patient profile: {profile_text(request.profile)}\n\nRanked trials:\n{verdicts}\n\nQuestion: {request.question}"
     with propagate_attributes(trace_name="answer-question", session_id=request.session_id, tags=[model, request.mode]):
-        lookups = Lookups({t.nct_id for t in request.trials}, [])
+        lookups = Lookups({t.nct_id for t in request.trials}, {})
         result = await run_agent(tuned(explainer, model, mode), prompt, context=lookups)
     answer, stated = result.final_output, CONFIDENCE.search(result.final_output)
     if stated:
@@ -649,7 +649,8 @@ async def ask(request: Ask):
         "answer": answer,
         "confidence": stated[1].lower() if stated else None,
         "cited": [t.nct_id for t in request.trials if t.nct_id in answer],
-        "looked_up": list(dict.fromkeys(lookups.done)),
+        "looked_up": list(lookups.done),
+        "records": lookups.done,
     }
 
 

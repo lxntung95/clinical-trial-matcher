@@ -262,6 +262,25 @@ def test_gold_follows_the_profile_contract():
     assert make_cases.kleene_and("met", "unknown") == "unknown" and make_cases.kleene_and("unknown", "not_met") == "not_met"
 
 
+@pytest.mark.parametrize(
+    "family, profile, gold",
+    [
+        ("conditional_ecog", {"ecog": 2, "age": 69}, "met"),
+        ("conditional_ecog", {"ecog": 2, "age": 70}, "not_met"),
+        ("conditional_ecog", {"ecog": None, "age": 50}, "unknown"),
+        ("stage_words", {"stage": "stage III"}, "met"),
+        ("stage_words", {"stage": "stage II"}, "not_met"),
+        ("biomarker_group", {"biomarkers": ["EGFR exon 19 deletion"]}, "met"),
+        ("biomarker_group", {"biomarkers": []}, "unknown"),
+        ("drug_count", {"prior_treatments": ["carboplatin", "docetaxel", "pemetrexed"]}, "met"),
+        ("drug_count", {"prior_treatments": []}, "unknown"),
+    ],
+)
+def test_gold_of_the_harder_families(family, profile, gold):
+    full = {"age": 50, "stage": "unknown", "ecog": None, "prior_treatments": [], "biomarkers": [], **profile}
+    assert make_cases.make_criterion(random.Random(0), family, full, 1)[1] == gold
+
+
 def test_cases_are_deterministic_and_have_two_wordings():
     first, second = (make_cases.make_match_case(random.Random(1), 1, w=0) for _ in range(2))
     assert first == second

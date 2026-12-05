@@ -94,6 +94,16 @@ def make_hard_criterion(rng: random.Random, family: str, p: dict, w: int) -> tup
         return text, "met" if (p["age"] > n if older else p["age"] < n) else "not_met"
     if family == "setting":  # the profile never says in which setting a treatment was given
         return ["Prior platinum-based chemotherapy, except in the adjuvant setting", "Platinum-containing regimens other than adjuvant therapy"][w], "unknown"
+    if family == "drug_count":  # the list may be incomplete, so it can show "at least N" but never "fewer"
+        n = rng.choice([1, 2, 3])
+        return [f"At least {n} different prior systemic drugs", f"Has received {n} or more distinct systemic agents"][w], "met" if len(p["prior_treatments"]) >= n else "unknown"
+    if family == "conditional_ecog":
+        gold = kleene_or(t["ecog"](1), kleene_and(t["ecog"](2), t["age"](0, 69)))
+        return ["ECOG 0 or 1, or ECOG 2 only if younger than 70", "ECOG PS of 0-1; PS 2 is allowed for patients under 70 years"][w], gold
+    if family == "stage_words":
+        return ["Locally advanced or metastatic disease", "Disease that is metastatic or locally advanced"][w], t["stage"](["III", "IV"])
+    if family == "biomarker_group":
+        return ["Sensitizing EGFR mutation", "Tumor harbors an activating EGFR alteration"][w], t["biomarker"]("EGFR exon 19 deletion")
     # compound_or: true if either side is
     gold = kleene_or(t["age"](70, 200), NEGATE[t["ecog"](1)])
     return ["Age 70 years or older, or ECOG performance status of 2 or higher", "ECOG PS of at least 2, or age of at least 70"][w], gold
@@ -132,7 +142,7 @@ def make_criterion(rng: random.Random, family: str, p: dict, w: int) -> tuple[st
     return ["ECOG performance status 0 or 1 and age 18 years or older", "Age 18 or older and ECOG performance status 0 or 1"][w], gold
 
 
-HARD = ["negated_drug", "negated_biomarker", "drug_class", "stage_sub", "age_edge", "setting", "compound_or"]
+HARD = ["negated_drug", "negated_biomarker", "drug_class", "stage_sub", "age_edge", "setting", "compound_or", "drug_count", "conditional_ecog", "stage_words", "biomarker_group"]
 FAMILIES = ["age", "stage", "ecog", "drug", "platinum", "biomarker", "lab", "timing", "compound", *HARD]
 
 
@@ -171,7 +181,7 @@ def describe(p: dict) -> str:
 
 
 def main() -> None:
-    rng = random.Random(0)
+    rng = random.Random(2)
     cases = [make_match_case(rng, i, w=i % 2) for i in range(1, 61)]  # alternate wordings, so any first N cases mix both
     for i in range(1, 21):
         p = make_profile(rng)

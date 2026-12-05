@@ -35,7 +35,7 @@ function happened() {
   const { profile: p, result: { trials }, chat = [] } = saved;
   const verdicts = trials.flatMap((t) => t.verdicts), failed = trials.reduce((n, t) => n + t.failed, 0), unknown = trials.reduce((n, t) => n + t.unknown, 0);
   return {
-    Profiler: `${p.age} · ${p.sex} · ${p.condition}, stage ${p.stage}`,
+    Profiler: `${p.age} · ${p.sex} · ${p.condition}, stage ${p.stage.replace(/^stage /i, "")}`,
     Search: `${trials.length} trials to check`,
     Checker: `${verdicts.length} verdicts: ${verdicts.length - failed - unknown} satisfied · ${unknown} to verify · ${failed} failed`,
     Rank: `${trials.filter((t) => t.verdicts.length && !t.excluded).length} with no failed criterion. Top: ${trials.slice(0, 3).map((t) => t.nct_id).join(", ")}`,

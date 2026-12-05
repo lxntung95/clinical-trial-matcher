@@ -50,17 +50,17 @@
           <ul>
             <li><b>v0:</b> one call to the model with the profile, the criteria and a request for a JSON list. No instructions, schema or tools.</li>
             <li><b>v1:</b> the app's Checker agent alone: its instructions, its output schema, and "not stated" for what the profile omits.</li>
-            <li><b>v2:</b> the full multi-agent pipeline: Checker, a quote check in code, an LLM Critic (not in Fast) and at most one revision.</li>
+            <li><b>v2:</b> the full multi-agent pipeline: Checker, a quote check in code, an LLM Critic and at most one revision.</li>
           </ul></li>
-        <li><b>Sample.</b> <span id="sample"></span> Each version ran once on the same cases, fixed before any run.</li>
+        <li><b>Sample.</b> <span id="sample"></span> Cases were fixed before any run and each version ran once on them. A spend cap stopped the run partway: the last two configurations ran after it was lifted, and 12 case-runs that got no reply were run again.</li>
         <li><b>Gold labels come from code, not from people or models.</b> A template writes each criterion and its answer, so there is no judge to disagree with. Open-world rule: met or not met only when the profile decides it, unknown when it is silent (an unlisted drug, a missing ECOG, any lab value). That is a design choice: a reader could argue a listed drug history is complete.</li>
         <li><b>Accuracy</b> is the share of criteria with the gold verdict. A skipped criterion or an unreadable reply counts as wrong.</li>
         <li><b>Confident-wrong</b> is the error that matters: a met or not-met verdict the profile does not support, which a coordinator cannot see.</li>
         <li><b>pass^3</b> is the strict score: a case counts only if all three repeats got every criterion right.</li>
         <li><b>Profile and guardrails</b> do not change between versions, so they are scored with v2 only.</li>
-        <li><b>The test is not independent of v1 and v2.</b> The Checker's instructions were improved earlier by studying its mistakes on these criterion templates, and no cases are held out. So the step from v0 to v1 is partly fitted to the test, and v1 and v2 sit at its ceiling.</li>
-        <li><b>v2 did not beat v1.</b> Fast changed little. In Balanced and Thinking, v2 scored lower than v1, and most of its mistakes were in cases the Critic sent back for revision.</li>
-        <li><b>Limits.</b> Cases are synthetic and cleaner than real eligibility text, so these scores overstate real accuracy. The sample is small to keep cost down: intervals are 95% Wilson over criteria, which are not independent, so they are optimistic, and small gaps between runs are noise.</li>
+        <li><b>The test is only partly independent.</b> The Checker's instructions were improved earlier on most of these criterion templates. The cases are new, and four question types (drug count, ECOG allowed by age, stage in words, biomarker group) had never been shown to any prompt.</li>
+        <li><b>The Critic was fixed before this run.</b> A first run had v2 below v1 in Balanced and Thinking: the Critic read an exclusion's "met" as "eligible" and flipped correct verdicts. It now gets the Checker's verdict rules. We checked it on separate development cases, where it cut confident-wrong but v1 scored above the 95% ceiling we had set in advance; we went on anyway.</li>
+        <li><b>Limits.</b> Cases are synthetic and cleaner than real eligibility text, so these scores overstate real accuracy. The sample is small to keep cost down: intervals are 95% Wilson over criteria, which are not independent, so they are optimistic, and small gaps between runs are noise. The step from v1 to v2 is small: it points the same way in all six configurations, but one configuration alone does not prove it.</li>
       </ul>
     </div>
   </div>
@@ -79,8 +79,8 @@ const el = (tag, attrs = {}, ...kids) => {
   node.append(...kids.filter((kid) => kid != null));
   return node;
 };
-const pct = (m) => (100 * m.rate).toFixed(0) + "%";
-const ci = (m) => `${(100 * m.ci[0]).toFixed(0)}–${(100 * m.ci[1]).toFixed(0)}%`;
+const pct = (m) => (100 * m.rate).toFixed(1) + "%"; // one decimal: 99.7% must not read as 100%
+const ci = (m) => `${(100 * m.ci[0]).toFixed(1)}–${(100 * m.ci[1]).toFixed(1)}%`;
 const LAYERS = ["fast", "balanced", "thinking"];
 const version = (v) => Number(v.replace(/\D/g, "")); // v0, v1, v2 ...
 

@@ -92,13 +92,12 @@ class VertexModel(OpenAIChatCompletionsModel):
 class Mode:
     label: str
     reasoning: Reasoning | None  # None: the model's default
-    llm_critic: bool  # the quote check is code and always runs; the LLM audit is the costly part
 
 
 MODES = {
-    "fast": Mode("Fast", Reasoning(effort="low"), False),
-    "balanced": Mode("Balanced", None, True),
-    "thinking": Mode("Thinking", Reasoning(effort="medium"), True),
+    "fast": Mode("Fast", Reasoning(effort="low")),
+    "balanced": Mode("Balanced", None),
+    "thinking": Mode("Thinking", Reasoning(effort="medium")),
 }
 
 
@@ -260,14 +259,9 @@ class RunStats(PanelHooks):
 
 # --- The checker and its critic: one pair per trial ---
 
-checker = Agent(
-    name="Checker",
-    instructions="""\
-You check one patient against one clinical trial's eligibility criteria. You get the patient's
-profile and the trial's criteria text. Return one verdict per criterion.
-
-- quote: the criterion copied exactly from the text, character for character, one criterion per verdict.
-- short: that criterion in at most 6 words, such as "Age ≥ 18" or "No prior EGFR TKI".
+# One definition for both: a Critic without it read an exclusion's "met" as "the patient is eligible" and flipped
+# correct verdicts.
+VERDICT_RULES = """\
 - kind: "inclusion" or "exclusion", from the section the criterion is under.
 - verdict: "met" if the criterion's statement is true of the patient, "not_met" if it is false,
   "unknown" if the profile doesn't say. So an exclusion criterion that is "met" excludes the patient.
@@ -275,19 +269,33 @@ profile and the trial's criteria text. Return one verdict per criterion.
   The profile lists only what was described, not everything true of the patient: a treatment, biomarker or
   event it does not list is "unknown", never "not_met". "not_met" needs a profile fact that contradicts the
   criterion, such as a different stage.
-- reason: one sentence naming the profile fact the verdict rests on.""",
+"""
+
+
+checker = Agent(
+    name="Checker",
+    instructions=f"""\
+You check one patient against one clinical trial's eligibility criteria. You get the patient's
+profile and the trial's criteria text. Return one verdict per criterion.
+
+- quote: the criterion copied exactly from the text, character for character, one criterion per verdict.
+- short: that criterion in at most 6 words, such as "Age ≥ 18" or "No prior EGFR TKI".
+{VERDICT_RULES}- reason: one sentence naming the profile fact the verdict rests on.""",
     output_type=TrialVerdicts,
 )
 
 critic = Agent(
     name="Critic",
-    instructions="""\
+    instructions=f"""\
 You audit a checker's verdicts against a patient profile and a trial's criteria text. Approve only if
 every verdict is supported by the profile. Reject, with feedback naming the criterion, if you see:
 - "met" or "not_met" that rests on something the profile doesn't say (it should be "unknown")
-- an exclusion criterion with its polarity flipped ("met" means the patient is excluded)
+- a verdict that breaks the rules below
 - a criterion in the text that has no verdict
-- a quote not found in the text (you are told which)""",
+- a quote not found in the text (you are told which)
+
+The checker's rules, which you judge by:
+{VERDICT_RULES}""",
     output_type=Audit,
 )
 
@@ -317,11 +325,10 @@ async def check_trial(n: int, trial: dict, profile: PatientProfile, stats: RunSt
     problems = [f"Quotes not found in the text: {missing}."] if missing else []
     if not verdicts:  # gpt-oss now and then returns none
         problems.append("You returned no verdicts.")
-    if stats.mode.llm_critic:
-        audit_prompt = f"{prompt}\n\nVerdicts: {run.final_output.model_dump_json()}\n\nQuotes not found in the text: {missing}"
-        audit = (await run_agent(tuned(critic, stats.model, stats.mode, name=f"Critic {n}"), audit_prompt, hooks=stats)).final_output
-        if not audit.approved:
-            problems.append(f"A critic rejected your verdicts: {audit.feedback}")
+    audit_prompt = f"{prompt}\n\nVerdicts: {run.final_output.model_dump_json()}\n\nQuotes not found in the text: {missing}"
+    audit = (await run_agent(tuned(critic, stats.model, stats.mode, name=f"Critic {n}"), audit_prompt, hooks=stats)).final_output
+    if not audit.approved:
+        problems.append(f"A critic rejected your verdicts: {audit.feedback}")
     if problems:
         stats.counts["revised"] += 1
         feedback = " ".join(problems) + " Fix them."
@@ -428,7 +435,7 @@ ROLES = {
     "search": "code: recruiting ClinicalTrials.gov trials that admit this age and sex",
     "check": "a Checker and a Critic per trial, all in parallel",
     "Checker": "judges each eligibility criterion of one trial",
-    "Critic": "audits that Checker, which may then revise once (no Critic in Fast)",
+    "Critic": "audits that Checker, which may then revise once",
     "rank": "code: no failed criterion first, then fewest unknowns",
     "write": "the Writer summarizes the top 3",
     "Writer": "names each top trial, with its main idea, pros and cons",

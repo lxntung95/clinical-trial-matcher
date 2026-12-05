@@ -108,6 +108,8 @@ const roles = (names) => el("div", { class: "roles" }, ...names.map((name) => el
 const fresh = () => ({ id: crypto.randomUUID(), created: Date.now(), text: "", profile: null, model: store.prefs.model || options.default_model, mode: store.prefs.mode || "balanced", result: null, error: null, runId: null });
 
 function render() {
+  // rebuilding mid-search would swap Stop for a fresh Search button, and a second press orphans the first stream
+  if (source) return renderSidebar();
   const thread = $("#thread");
   thread.replaceChildren();
   if (!current.text) thread.append(welcome());
